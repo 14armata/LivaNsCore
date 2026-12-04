@@ -1,0 +1,5 @@
+--- a/leaf-server/src/minecraft/java/net/minecraft/server/network/ServerHandshakePacketListenerImpl.java
++++ b/leaf-server/src/minecraft/java/net/minecraft/server/network/ServerHandshakePacketListenerImpl.java
+@@ -53 +53 @@
+-                if (!this.server.acceptsTransfers()) {
++                if (!this.server.acceptsTransfers() && !net.livanscore.Kesintisiz.transferKabul()) { // LivaNsCore - kesintisiz yeniden baslatma

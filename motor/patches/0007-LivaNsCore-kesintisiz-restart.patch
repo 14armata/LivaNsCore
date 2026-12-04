@@ -1,0 +1,331 @@
+From b2a2cd2806f813cd0fe191a589557e86b8bf20ab Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 08:00:51 +0300
+Subject: [PATCH 1/2] LivaNsCore: kesintisiz yeniden baslatma (/livans restart,
+ misc.livans.kesintisiz-restart)
+
+Oyuncular yeniden baslatma sirasinda ayni portta kucuk bir bekleme sunucusunda (net.livans.Bekleme)
+tutulur ve sunucu hazir olunca Transfer paketiyle geri alinir. Handshake'te transfer kabulu:
+motor/kaynak-yamalari/0004.
+---
+ .../main/java/net/livanscore/Kesintisiz.java  | 256 ++++++++++++++++++
+ .../dreeam/leaf/command/LivaNsCommand.java    |   4 +-
+ .../config/modules/misc/LivaNsAraclar.java    |  10 +
+ 3 files changed, 269 insertions(+), 1 deletion(-)
+ create mode 100644 leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+
+diff --git a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+new file mode 100644
+index 00000000..10790a81
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+@@ -0,0 +1,256 @@
++package net.livanscore;
++
++import net.kyori.adventure.text.Component;
++import net.kyori.adventure.text.format.NamedTextColor;
++import net.kyori.adventure.title.Title;
++import org.bukkit.Bukkit;
++import org.bukkit.command.CommandSender;
++import org.bukkit.entity.Player;
++
++import java.io.BufferedReader;
++import java.io.File;
++import java.io.InputStreamReader;
++import java.io.PrintWriter;
++import java.net.InetAddress;
++import java.net.InetSocketAddress;
++import java.net.Socket;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.StandardCopyOption;
++import java.time.Duration;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.logging.Logger;
++
++/**
++ * LivaNsCore kesintisiz yeniden baslatma (/lvn restart).
++ * <p>
++ * 1) Geri sayim. 2) Ayri bir JVM'de kucuk "bekleme sunucusu" (net.livans.Bekleme, LivaNsCore jar'inin icinde) baslatilir.
++ * 3) Ana sunucu yeni baglanti kabul etmeyi birakir, bekleme sunucusu ayni portu alir. 4) Oyuncular Transfer paketiyle
++ * ayni adrese yonlendirilir; bekleme sunucusu onlari "dunyaya katiliniyor" ekraninda tutar. 5) Ana sunucu kapanir,
++ * baslat.bat hemen yeniden acar; acilista agent bekleme sunucusundan portu geri ister. 6) Sunucu hazir olunca oyuncular
++ * otomatik geri gelir. Oyuncu baglanti koptu ekrani gormez, yeniden baglanmak zorunda kalmaz.
++ */
++public final class Kesintisiz {
++
++    private Kesintisiz() {
++    }
++
++    public static volatile boolean enabled = true;
++    public static volatile int azamiBeklemeSn = 300;
++
++    private static final Logger LOG = Logger.getLogger("LivaNs");
++    private static final Path KONTROL = Path.of("livans", "bekleme.kontrol");
++    private static final Path HIZLI = Path.of("livans", ".hizli-baslat");
++    private static volatile long transferKabulBitis = 0;
++    private static volatile Thread geriSayim;
++
++    /** Handshake: accepts-transfers kapali olsa bile, kendi bekleme sunucumuzdan donusleri kabul et. */
++    public static boolean transferKabul() {
++        return enabled && System.currentTimeMillis() < transferKabulBitis;
++    }
++
++    // ------------------------------------------------------------------ acilis: oyunculari geri al
++
++    /** Ayarlar yuklenince cagrilir (acilista). Bekleme sunucusu varsa sunucu hazir olunca oyunculari geri ister. */
++    public static synchronized void acilistaKontrol() {
++        if (!Files.exists(KONTROL)) return;
++        transferKabulBitis = System.currentTimeMillis() + (azamiBeklemeSn + 120) * 1000L;
++        if (geriAlici != null) return;
++        final Thread t = new Thread(() -> {
++            try {
++                final long bas = System.currentTimeMillis();
++                // Not: acilisin basinda MinecraftServer sinifina dokunma (henuz hazir degil); sadece Bukkit API'si
++                while (System.currentTimeMillis() - bas < azamiBeklemeSn * 1000L) {
++                    if (Bukkit.getServer() != null && Bukkit.getCurrentTick() > 40) break;
++                    Thread.sleep(500);
++                }
++                Thread.sleep(1000);
++                final String c = komut("GONDER");
++                LOG.info("Kesintisiz yeniden başlatma: bekleyen oyuncular geri çağrıldı (" + (c == null ? "bekleme sunucusu yok" : c) + ").");
++                // gelenler icin biraz daha kabul et, sonra kapat
++                transferKabulBitis = System.currentTimeMillis() + 60_000L;
++            } catch (InterruptedException ignored) {
++                // kapanis
++            }
++        }, "LivaNs Kesintisiz Geri Alma");
++        t.setDaemon(true);
++        geriAlici = t;
++        t.start();
++    }
++
++    private static volatile Thread geriAlici;
++
++    // ------------------------------------------------------------------ /lvn restart
++
++    public static void komut(final CommandSender s, final String[] args) {
++        if (args.length > 1 && args[1].equalsIgnoreCase("iptal")) {
++            final Thread g = geriSayim;
++            if (g != null) {
++                g.interrupt();
++                geriSayim = null;
++                Bukkit.broadcast(Component.text("[LivaNs] Yeniden başlatma iptal edildi.", NamedTextColor.GREEN));
++            } else {
++                s.sendMessage(Component.text("LivaNs: iptal edilecek bir yeniden başlatma yok.", NamedTextColor.GRAY));
++            }
++            return;
++        }
++        if (geriSayim != null) {
++            s.sendMessage(Component.text("LivaNs: zaten bir yeniden başlatma geri sayımı var. İptal: /lvn restart iptal", NamedTextColor.RED));
++            return;
++        }
++        int sn = 10;
++        if (args.length > 1) {
++            try {
++                sn = Math.max(0, Math.min(600, Integer.parseInt(args[1])));
++            } catch (NumberFormatException e) {
++                s.sendMessage(Component.text("LivaNs: kullanım /lvn restart [saniye | iptal]", NamedTextColor.RED));
++                return;
++            }
++        }
++        final int toplam = sn;
++        s.sendMessage(Component.text("LivaNs: " + (enabled ? "kesintisiz " : "") + "yeniden başlatma " + toplam + " sn sonra.", NamedTextColor.GRAY));
++        final Thread t = new Thread(() -> {
++            try {
++                for (int kalan = toplam; kalan > 0; kalan--) {
++                    if (kalan == toplam || kalan == 60 || kalan == 30 || kalan == 10 || kalan <= 5) {
++                        final int k = kalan;
++                        anaThread(() -> duyur(k));
++                    }
++                    Thread.sleep(1000);
++                }
++                geriSayim = null;
++                anaThread(Kesintisiz::basla);
++            } catch (InterruptedException ignored) {
++                // iptal
++            }
++        }, "LivaNs Yeniden Baslatma");
++        t.setDaemon(true);
++        geriSayim = t;
++        t.start();
++    }
++
++    private static void duyur(final int kalan) {
++        final Component mesaj = Component.text("[LivaNs] ", NamedTextColor.DARK_RED)
++            .append(Component.text("Sunucu " + kalan + " saniye sonra yeniden başlayacak.", NamedTextColor.RED))
++            .append(Component.text(enabled ? " Oyundan atılmayacaksınız, sadece kısa bir yükleme ekranı göreceksiniz." : "", NamedTextColor.GRAY));
++        Bukkit.broadcast(mesaj);
++        if (kalan <= 5) {
++            final Title title = Title.title(Component.text(String.valueOf(kalan), NamedTextColor.RED),
++                Component.text("Yeniden başlatılıyor", NamedTextColor.GRAY),
++                Title.Times.times(Duration.ZERO, Duration.ofMillis(1100), Duration.ZERO));
++            for (final Player p : Bukkit.getOnlinePlayers()) p.showTitle(title);
++        }
++    }
++
++    /** Ana thread'de. */
++    private static void basla() {
++        if (!enabled || Bukkit.getOnlinePlayers().isEmpty()) {
++            if (enabled) LOG.info("Kesintisiz yeniden başlatma: çevrimiçi oyuncu yok, normal yeniden başlatılıyor.");
++            kapat();
++            return;
++        }
++        final String calismaJar = System.getProperty("kalkan.runtime.jar");
++        if (calismaJar == null || !new File(calismaJar).isFile()) {
++            LOG.warning("Kesintisiz yeniden başlatma: bekleme sunucusu bulunamadı (LivaNsCore jar'ı ile mi açıldı?). Normal yeniden başlatılıyor.");
++            kapat();
++            return;
++        }
++        final int port = Bukkit.getPort();
++        final String ip = Bukkit.getIp();
++        // oyuncularin baglandigi adresler (ana thread'de oku)
++        final List<Player> oyuncular = new ArrayList<>(Bukkit.getOnlinePlayers());
++        final Thread t = new Thread(() -> devret(calismaJar, port, ip, oyuncular), "LivaNs Kesintisiz");
++        t.setDaemon(true);
++        t.start();
++    }
++
++    private static void devret(final String calismaJar, final int port, final String ip, final List<Player> oyuncular) {
++        Process bekleme = null;
++        try {
++            final Path jar = Path.of("cache", "livans", "bekleme.jar");
++            Files.createDirectories(jar.getParent());
++            Files.copy(Path.of(calismaJar), jar, StandardCopyOption.REPLACE_EXISTING);
++            Files.deleteIfExists(KONTROL);
++            Files.createDirectories(Path.of("logs"));
++            final String java = ProcessHandle.current().info().command().orElse("java");
++            final ProcessBuilder pb = new ProcessBuilder(java, "-Xmx64m", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8",
++                "-cp", jar.toAbsolutePath().toString(), "net.livans.Bekleme",
++                String.valueOf(port), ip == null || ip.isBlank() ? "*" : ip, KONTROL.toString(), String.valueOf(azamiBeklemeSn));
++            pb.redirectErrorStream(true);
++            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(new File("logs", "bekleme.log")));
++            bekleme = pb.start();
++            LOG.info("Kesintisiz yeniden başlatma: bekleme sunucusu başlatıldı (pid " + bekleme.pid() + ").");
++
++            for (int i = 0; i < 100 && !Files.exists(KONTROL); i++) Thread.sleep(100);
++            if (!Files.exists(KONTROL)) throw new IllegalStateException("bekleme sunucusu kontrol dosyasini yazmadi");
++
++            // ana sunucu yeni baglanti kabul etmeyi birakir; mevcut oyuncular bagli kalir
++            net.minecraft.server.MinecraftServer.getServer().getConnection().stop();
++            String durum = null;
++            for (int i = 0; i < 100; i++) {
++                durum = komut("DURUM");
++                if (durum != null && durum.startsWith("DINLIYOR")) break;
++                Thread.sleep(100);
++            }
++            if (durum == null || !durum.startsWith("DINLIYOR")) throw new IllegalStateException("bekleme sunucusu portu alamadi: " + durum);
++
++            final int n = oyuncular.size();
++            anaThread(() -> {
++                for (final Player p : Bukkit.getOnlinePlayers()) {
++                    final InetSocketAddress sanal = p.getVirtualHost();
++                    final String host = sanal != null ? sanal.getHostString() : (ip == null || ip.isBlank() ? "localhost" : ip);
++                    try {
++                        p.transfer(host, port);
++                    } catch (Throwable e) {
++                        p.kick(Component.text("Sunucu yeniden başlıyor, birazdan tekrar bağlan.", NamedTextColor.RED));
++                    }
++                }
++            });
++            LOG.info("Kesintisiz yeniden başlatma: " + n + " oyuncu bekleme sunucusuna aktarıldı. Sunucu kapanıyor.");
++            Thread.sleep(1500);
++            Files.writeString(HIZLI, "1", StandardCharsets.UTF_8);
++            anaThread(Kesintisiz::kapat);
++        } catch (Exception e) {
++            LOG.severe("Kesintisiz yeniden başlatma başarısız: " + e + ". Oyuncular atılarak normal yeniden başlatılıyor.");
++            if (bekleme != null) bekleme.destroy();
++            try {
++                Files.deleteIfExists(KONTROL);
++            } catch (Exception ignored) {
++                // yok say
++            }
++            anaThread(Kesintisiz::kapat);
++        }
++    }
++
++    private static void kapat() {
++        try {
++            Files.writeString(HIZLI, "1", StandardCharsets.UTF_8);
++        } catch (Exception ignored) {
++            // baslat.bat yine de yeniden acar (biraz gecikmeyle)
++        }
++        Bukkit.shutdown();
++    }
++
++    private static void anaThread(final Runnable r) {
++        net.minecraft.server.MinecraftServer.getServer().execute(r);
++    }
++
++    /** Bekleme sunucusuna tek satirlik komut gonderir; cevap ya da null. */
++    static String komut(final String k) {
++        try {
++            final int kport = Integer.parseInt(Files.readString(KONTROL, StandardCharsets.UTF_8).trim());
++            try (Socket s = new Socket()) {
++                s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), kport), 2000);
++                s.setSoTimeout(5000);
++                final PrintWriter w = new PrintWriter(s.getOutputStream(), true, StandardCharsets.UTF_8);
++                final BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
++                w.println(k);
++                return r.readLine();
++            }
++        } catch (Exception e) {
++            return null;
++        }
++    }
++}
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+index c5af8056..ed95c25c 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+@@ -47,7 +47,7 @@ public final class LivaNsCommand extends Command {
+     private static final TextColor BORDO = TextColor.color(0x8A1C24);
+     private static final TextColor GRI = TextColor.color(0xA8A8A8);
+     private static final TextColor BEYAZ = TextColor.color(0xEEEEEE);
+-    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "kalkan", "jarguard", "yardim");
++    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "kalkan", "restart", "jarguard", "yardim");
+ 
+     public LivaNsCommand() {
+         super(COMMAND_LABEL);
+@@ -77,6 +77,7 @@ public final class LivaNsCommand extends Command {
+                 case "otopilot", "op" -> otopilot(sender);
+                 case "pluginler", "p" -> pluginler(sender);
+                 case "kalkan", "k" -> kalkan(sender, args.length > 1 ? args[1] : null);
++                case "restart", "yenidenbaslat" -> net.livanscore.Kesintisiz.komut(sender, args);
+                 case "oyuncu", "o" -> oyuncu(sender, args.length > 1 ? args[1] : null);
+                 case "jarguard", "jg" -> jarguard(sender);
+                 default -> yardim(sender);
+@@ -414,6 +415,7 @@ public final class LivaNsCommand extends Command {
+         yardimSatir(s, "oyuncu [ad]", "Ping listesi / oyuncu bilgisi");
+         yardimSatir(s, "otopilot", "Otomatik yük ayarının durumu");
+         yardimSatir(s, "kalkan [ac|kapat]", "Bot saldırı kalkanı");
++        yardimSatir(s, "restart [sn|iptal]", "Oyuncuları atmadan yeniden başlat");
+         yardimSatir(s, "pluginler", "Hangi plugin sunucuyu ne kadar yoruyor");
+         yardimSatir(s, "jarguard", "Plugin güvenlik taraması özeti");
+         s.sendMessage(Component.text(" Ayarları yenile: /leaf reload", GRI));
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+index feb27eac..cd18ed07 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+@@ -65,6 +65,16 @@ public class LivaNsAraclar extends ConfigModules {
+             "New accounts per 10 seconds that trigger attack mode. TR: 10 sn'de kac yeni hesap saldiri sayilir."));
+         net.livanscore.BotKalkani.saldiriSuresiSn = Math.max(30, config.getInt(getBasePath() + ".bot-kalkani.saldiri-suresi-sn", 120,
+             "Attack mode duration (s). TR: Saldiri modu suresi (sn)."));
++        net.livanscore.Kesintisiz.enabled = config.getBoolean(getBasePath() + ".kesintisiz-restart.enabled", true,
++            config.pickStringRegionBased(
++                """
++                    LivaNsCore seamless restart (/livans restart): players are held on the same port by a tiny waiting server
++                    during the restart and transferred back automatically. Needs the LivaNsCore jar and baslat.bat (auto restart).
++                    TR: /lvn restart ile oyuncular atilmadan yeniden baslatilir.""",
++                "LivaNsCore 无缝重启 (/livans restart)."));
++        net.livanscore.Kesintisiz.azamiBeklemeSn = Math.max(60, config.getInt(getBasePath() + ".kesintisiz-restart.azami-bekleme-sn", 300,
++            "Max seconds players wait before being disconnected. TR: Oyuncularin azami bekleme suresi (sn)."));
++        net.livanscore.Kesintisiz.acilistaKontrol();
+         baslat();
+     }
+ 
+-- 
+2.43.0
+

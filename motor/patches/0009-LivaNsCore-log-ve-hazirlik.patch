@@ -1,0 +1,284 @@
+From 01e6fc8f236b9ad0bf031f475dde1d3b329a2cfc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 09:23:10 +0300
+Subject: [PATCH] LivaNsCore: gunlukler sunucu logger'i ile; kesintisiz geri
+ alma sunucu gercekten hazir olunca
+
+---
+ .../main/java/net/livanscore/BotKalkani.java  |  8 +++----
+ .../main/java/net/livanscore/Kesintisiz.java  | 21 +++++++++-------
+ .../src/main/java/net/livanscore/Log.java     | 24 +++++++++++++++++++
+ .../main/java/net/livanscore/Otopilot.java    |  6 ++---
+ .../main/java/net/livanscore/SavasModu.java   | 10 ++++----
+ .../config/modules/misc/LivaNsAraclar.java    |  3 +--
+ 6 files changed, 46 insertions(+), 26 deletions(-)
+ create mode 100644 leaf-server/src/main/java/net/livanscore/Log.java
+
+diff --git a/leaf-server/src/main/java/net/livanscore/BotKalkani.java b/leaf-server/src/main/java/net/livanscore/BotKalkani.java
+index 2d698547..f0ba4af6 100644
+--- a/leaf-server/src/main/java/net/livanscore/BotKalkani.java
++++ b/leaf-server/src/main/java/net/livanscore/BotKalkani.java
+@@ -8,7 +8,6 @@ import java.net.InetSocketAddress;
+ import java.net.SocketAddress;
+ import java.util.concurrent.ConcurrentLinkedDeque;
+ import java.util.concurrent.atomic.AtomicLong;
+-import java.util.logging.Logger;
+ 
+ /**
+  * LivaNsCore bot kalkani. Sunucuya daha once girmis oyuncular HER ZAMAN girer. Kisa surede cok sayida
+@@ -25,7 +24,6 @@ public final class BotKalkani {
+     public static volatile int yeniOyuncuEsik = 8;      // 10 sn icinde bu kadar yeni hesap -> saldiri
+     public static volatile int saldiriSuresiSn = 120;
+ 
+-    private static final Logger LOG = Logger.getLogger("LivaNs");
+     private static final ConcurrentLinkedDeque<Long> YENI_GIRISLER = new ConcurrentLinkedDeque<>();
+     private static final AtomicLong SALDIRI_BITIS = new AtomicLong(0);
+     private static final AtomicLong ENGELLENEN = new AtomicLong(0);
+@@ -48,7 +46,7 @@ public final class BotKalkani {
+     public static void elle(final boolean ac) {
+         elle = ac;
+         if (!ac) SALDIRI_BITIS.set(0);
+-        LOG.warning(ac ? "Bot kalkanı: saldırı modu ELLE açıldı. Yeni oyuncular giremez, eski oyuncular girebilir."
++        Log.warning(ac ? "Bot kalkanı: saldırı modu ELLE açıldı. Yeni oyuncular giremez, eski oyuncular girebilir."
+             : "Bot kalkanı: saldırı modu kapatıldı.");
+     }
+ 
+@@ -71,7 +69,7 @@ public final class BotKalkani {
+             final long eski = SALDIRI_BITIS.getAndSet(simdi + saldiriSuresiSn * 1000L);
+             if (eski < simdi) {
+                 ENGELLENEN.set(0);
+-                LOG.warning("Bot kalkanı: SALDIRI ALGILANDI (" + son10 + " yeni hesap / 10 sn). Yeni oyuncu girişleri "
++                Log.warning("Bot kalkanı: SALDIRI ALGILANDI (" + son10 + " yeni hesap / 10 sn). Yeni oyuncu girişleri "
+                     + saldiriSuresiSn + " sn durduruldu; daha önce girmiş oyuncular etkilenmez.");
+                 izleyiciBaslat();
+             }
+@@ -98,7 +96,7 @@ public final class BotKalkani {
+         final Thread t = new Thread(() -> {
+             try {
+                 while (System.currentTimeMillis() < SALDIRI_BITIS.get()) Thread.sleep(1000);
+-                if (!elle) LOG.info("Bot kalkanı: saldırı modu sona erdi. Bu saldırıda " + ENGELLENEN.get() + " giriş engellendi.");
++                if (!elle) Log.info("Bot kalkanı: saldırı modu sona erdi. Bu saldırıda " + ENGELLENEN.get() + " giriş engellendi.");
+             } catch (InterruptedException ignored) {
+                 // kapanis
+             }
+diff --git a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+index 71deb1d1..f4df1693 100644
+--- a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
++++ b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+@@ -21,7 +21,6 @@ import java.nio.file.StandardCopyOption;
+ import java.time.Duration;
+ import java.util.ArrayList;
+ import java.util.List;
+-import java.util.logging.Logger;
+ 
+ /**
+  * LivaNsCore kesintisiz yeniden baslatma (/lvn restart).
+@@ -40,7 +39,6 @@ public final class Kesintisiz {
+     public static volatile boolean enabled = true;
+     public static volatile int azamiBeklemeSn = 300;
+ 
+-    private static final Logger LOG = Logger.getLogger("LivaNs");
+     private static final Path KONTROL = Path.of("livans", "bekleme.kontrol");
+     private static final Path HIZLI = Path.of("livans", ".hizli-baslat");
+     private static volatile long transferKabulBitis = 0;
+@@ -66,17 +64,22 @@ public final class Kesintisiz {
+         if (!Files.exists(KONTROL)) return;
+         transferKabulBitis = System.currentTimeMillis() + (azamiBeklemeSn + 120) * 1000L;
+         if (geriAlici != null) return;
++        System.out.println("[LivaNs] Kesintisiz yeniden başlatma: bekleme sunucusu bulundu, sunucu hazır olunca oyuncular geri alınacak.");
+         final Thread t = new Thread(() -> {
+             try {
+                 final long bas = System.currentTimeMillis();
+                 // Not: acilisin basinda MinecraftServer sinifina dokunma (henuz hazir degil); sadece Bukkit API'si
++                // Bukkit.getCurrentTick() saatten baslar, hazirlik gostergesi degil; sunucunun kendi tick sayacina bak
+                 while (System.currentTimeMillis() - bas < azamiBeklemeSn * 1000L) {
+-                    if (Bukkit.getServer() != null && Bukkit.getCurrentTick() > 40) break;
++                    if (Bukkit.getServer() != null) {
++                        final net.minecraft.server.MinecraftServer ms = net.minecraft.server.MinecraftServer.getServer();
++                        if (ms != null && ms.isRunning() && ms.getTickCount() > 40) break;
++                    }
+                     Thread.sleep(500);
+                 }
+                 Thread.sleep(1000);
+                 final String c = komut("GONDER");
+-                LOG.info("Kesintisiz yeniden başlatma: bekleyen oyuncular geri çağrıldı (" + (c == null ? "bekleme sunucusu yok" : c) + ").");
++                Log.info("Kesintisiz yeniden başlatma: bekleyen oyuncular geri çağrıldı (" + (c == null ? "bekleme sunucusu yok" : c) + ").");
+                 // gelenler icin biraz daha kabul et, sonra kapat
+                 transferKabulBitis = System.currentTimeMillis() + 60_000L;
+             } catch (InterruptedException ignored) {
+@@ -155,13 +158,13 @@ public final class Kesintisiz {
+     /** Ana thread'de. */
+     private static void basla() {
+         if (!enabled || Bukkit.getOnlinePlayers().isEmpty()) {
+-            if (enabled) LOG.info("Kesintisiz yeniden başlatma: çevrimiçi oyuncu yok, normal yeniden başlatılıyor.");
++            if (enabled) Log.info("Kesintisiz yeniden başlatma: çevrimiçi oyuncu yok, normal yeniden başlatılıyor.");
+             kapat();
+             return;
+         }
+         final String calismaJar = System.getProperty("kalkan.runtime.jar");
+         if (calismaJar == null || !new File(calismaJar).isFile()) {
+-            LOG.warning("Kesintisiz yeniden başlatma: bekleme sunucusu bulunamadı (LivaNsCore jar'ı ile mi açıldı?). Normal yeniden başlatılıyor.");
++            Log.warning("Kesintisiz yeniden başlatma: bekleme sunucusu bulunamadı (LivaNsCore jar'ı ile mi açıldı?). Normal yeniden başlatılıyor.");
+             kapat();
+             return;
+         }
+@@ -189,7 +192,7 @@ public final class Kesintisiz {
+             pb.redirectErrorStream(true);
+             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(new File("logs", "bekleme.log")));
+             bekleme = pb.start();
+-            LOG.info("Kesintisiz yeniden başlatma: bekleme sunucusu başlatıldı (pid " + bekleme.pid() + ").");
++            Log.info("Kesintisiz yeniden başlatma: bekleme sunucusu başlatıldı (pid " + bekleme.pid() + ").");
+ 
+             for (int i = 0; i < 100 && !Files.exists(KONTROL); i++) Thread.sleep(100);
+             if (!Files.exists(KONTROL)) throw new IllegalStateException("bekleme sunucusu kontrol dosyasini yazmadi");
+@@ -216,12 +219,12 @@ public final class Kesintisiz {
+                     }
+                 }
+             });
+-            LOG.info("Kesintisiz yeniden başlatma: " + n + " oyuncu bekleme sunucusuna aktarıldı. Sunucu kapanıyor.");
++            Log.info("Kesintisiz yeniden başlatma: " + n + " oyuncu bekleme sunucusuna aktarıldı. Sunucu kapanıyor.");
+             Thread.sleep(1500);
+             Files.writeString(HIZLI, "1", StandardCharsets.UTF_8);
+             anaThread(Kesintisiz::kapat);
+         } catch (Exception e) {
+-            LOG.severe("Kesintisiz yeniden başlatma başarısız: " + e + ". Oyuncular atılarak normal yeniden başlatılıyor.");
++            Log.severe("Kesintisiz yeniden başlatma başarısız: " + e + ". Oyuncular atılarak normal yeniden başlatılıyor.");
+             if (bekleme != null) bekleme.destroy();
+             try {
+                 Files.deleteIfExists(KONTROL);
+diff --git a/leaf-server/src/main/java/net/livanscore/Log.java b/leaf-server/src/main/java/net/livanscore/Log.java
+new file mode 100644
+index 00000000..58c689db
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/Log.java
+@@ -0,0 +1,24 @@
++package net.livanscore;
++
++import org.bukkit.Bukkit;
++
++/** LivaNsCore konsol gunlugu: sunucunun kendi logger'i uzerinden (JUL'un adli logger'lari Paper'da gorunmeyebilir). */
++public final class Log {
++    private Log() {
++    }
++
++    public static void info(final String s) {
++        if (Bukkit.getServer() != null) Bukkit.getLogger().info("[LivaNs] " + s);
++        else System.out.println("[LivaNs] " + s);
++    }
++
++    public static void warning(final String s) {
++        if (Bukkit.getServer() != null) Bukkit.getLogger().warning("[LivaNs] " + s);
++        else System.out.println("[LivaNs] UYARI: " + s);
++    }
++
++    public static void severe(final String s) {
++        if (Bukkit.getServer() != null) Bukkit.getLogger().severe("[LivaNs] " + s);
++        else System.out.println("[LivaNs] HATA: " + s);
++    }
++}
+diff --git a/leaf-server/src/main/java/net/livanscore/Otopilot.java b/leaf-server/src/main/java/net/livanscore/Otopilot.java
+index b06245be..af348ae6 100644
+--- a/leaf-server/src/main/java/net/livanscore/Otopilot.java
++++ b/leaf-server/src/main/java/net/livanscore/Otopilot.java
+@@ -8,7 +8,6 @@ import java.util.EnumMap;
+ import java.util.HashMap;
+ import java.util.Locale;
+ import java.util.Map;
+-import java.util.logging.Logger;
+ 
+ /**
+  * LivaNsCore Oto-pilot: sunucu uzun sure yavaslarsa ayarlari kademeli kisar, sakinlesince geri acar.
+@@ -23,7 +22,6 @@ public final class Otopilot {
+     public static volatile boolean enabled = true;
+     public static volatile double esikMspt = 45.0;
+ 
+-    private static final Logger LOG = Logger.getLogger("LivaNs");
+     private static final int MAKS = 3;
+ 
+     private static volatile int seviye = 0;        // yuke gore
+@@ -87,9 +85,9 @@ public final class Otopilot {
+             try {
+                 for (final World w : Bukkit.getWorlds()) ayarla(w, yeni);
+                 if (yeni == 0) ORIJINAL.clear();
+-                LOG.info(String.format(Locale.ROOT, "Oto-pilot: seviye %d -> %d (%s). %s", eski, yeni, neden, aciklama(yeni)));
++                Log.info(String.format(Locale.ROOT, "Oto-pilot: seviye %d -> %d (%s). %s", eski, yeni, neden, aciklama(yeni)));
+             } catch (Throwable t) {
+-                LOG.warning("Oto-pilot: ayar uygulanamadı: " + t);
++                Log.warning("Oto-pilot: ayar uygulanamadı: " + t);
+             }
+         });
+     }
+diff --git a/leaf-server/src/main/java/net/livanscore/SavasModu.java b/leaf-server/src/main/java/net/livanscore/SavasModu.java
+index 1055204e..32b862ef 100644
+--- a/leaf-server/src/main/java/net/livanscore/SavasModu.java
++++ b/leaf-server/src/main/java/net/livanscore/SavasModu.java
+@@ -21,7 +21,6 @@ import java.util.UUID;
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.ScheduledExecutorService;
+ import java.util.concurrent.TimeUnit;
+-import java.util.logging.Logger;
+ 
+ /**
+  * LivaNsCore savas modu. Oyuncular birbirine vurdukca (Towny'nin iptal ettigi vuruslar sayilmaz) savasanlar izlenir.
+@@ -38,7 +37,6 @@ public final class SavasModu {
+     public static volatile boolean enabled = true;
+     public static volatile int minOyuncu = 6;
+ 
+-    private static final Logger LOG = Logger.getLogger("LivaNs");
+     private static final long SAVAS_PENCERE_MS = 15_000L;
+     private static final double YAKIN = 48.0;
+ 
+@@ -71,9 +69,9 @@ public final class SavasModu {
+         });
+         ex.scheduleAtFixedRate(() -> {
+             try {
+-                if (Bukkit.getServer() == null || Bukkit.getCurrentTick() < 20) return; // sunucu hazir degil
++                if (Bukkit.getServer() == null) return; // sunucu hazir degil
+                 final net.minecraft.server.MinecraftServer ms = net.minecraft.server.MinecraftServer.getServer();
+-                if (ms == null || !ms.isRunning()) return;
++                if (ms == null || !ms.isRunning() || ms.getTickCount() < 20) return;
+                 final boolean degerlendirme = ++sayac % 5 == 0;
+                 ms.execute(() -> {
+                     tara();
+@@ -161,7 +159,7 @@ public final class SavasModu {
+             modAcik = true;
+             final Savas s = enBuyuk;
+             Otopilot.savasIstegi(2, "savaş modu");
+-            LOG.info(String.format(Locale.ROOT, "Savaş modu AÇIK: %d oyuncu savaşıyor (%s %d, %d, %d). Tick bütçesi savaşa ayrıldı.",
++            Log.info(String.format(Locale.ROOT, "Savaş modu AÇIK: %d oyuncu savaşıyor (%s %d, %d, %d). Tick bütçesi savaşa ayrıldı.",
+                 s.oyuncu(), s.dunya().getName(), (int) s.x(), (int) s.y(), (int) s.z()));
+             final Component bildirim = Component.text("[LivaNs] ", NamedTextColor.DARK_RED)
+                 .append(Component.text("Büyük savaş: " + s.oyuncu() + " oyuncu, " + s.dunya().getName() + " "
+@@ -172,7 +170,7 @@ public final class SavasModu {
+         } else if (modAcik && simdi - sonBuyukSavas > 60_000L) {
+             modAcik = false;
+             Otopilot.savasIstegi(0, "savaş bitti");
+-            LOG.info("Savaş modu kapandı: 60 sn'dir büyük savaş yok, ayarlar geri açıldı.");
++            Log.info("Savaş modu kapandı: 60 sn'dir büyük savaş yok, ayarlar geri açıldı.");
+         }
+     }
+ 
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+index 8de896fd..018b505b 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+@@ -7,7 +7,6 @@ import java.util.Locale;
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.ScheduledExecutorService;
+ import java.util.concurrent.TimeUnit;
+-import java.util.logging.Logger;
+ 
+ /**
+  * LivaNs - yonetici kolayliklari.
+@@ -118,7 +117,7 @@ public class LivaNsAraclar extends ConfigModules {
+                 if (durum[0] >= 2 && simdi - durum[1] > 300_000L) { // 20 sn suren yavaslik, en fazla 5 dk'da bir
+                     durum[1] = simdi;
+                     final double tps = Math.min(20.0, org.bukkit.Bukkit.getTPS()[0]);
+-                    Logger.getLogger("LivaNs").warning(String.format(Locale.ROOT,
++                    net.livanscore.Log.warning(String.format(Locale.ROOT,
+                         "Sunucu yavaşladı: tick süresi %.1f ms (eşik %.0f ms), TPS %.1f, %d oyuncu. Sebebini görmek için: /livans lag",
+                         ort, lagUyarisiMspt, tps, org.bukkit.Bukkit.getOnlinePlayers().size()));
+                 }
+-- 
+2.43.0
+

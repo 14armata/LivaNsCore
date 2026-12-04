@@ -1,0 +1,51 @@
+From 5f74773d9c98ae2b0032e69d3428275b687a009a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 09:48:37 +0300
+Subject: [PATCH] LivaNsCore: kesintisiz geri alma hazirlik sinyali (dunyalar +
+ plugin'ler + ana dongu gorevi)
+
+---
+ .../main/java/net/livanscore/Kesintisiz.java  | 26 ++++++++++++++-----
+ 1 file changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+index 697e18ae..cbc1e551 100644
+--- a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
++++ b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+@@ -69,13 +69,27 @@ public final class Kesintisiz {
+             try {
+                 final long bas = System.currentTimeMillis();
+                 // Not: acilisin basinda MinecraftServer sinifina dokunma (henuz hazir degil); sadece Bukkit API'si
+-                // Bukkit.getCurrentTick() saatten baslar, hazirlik gostergesi degil; sunucunun kendi tick sayacina bak
+-                while (System.currentTimeMillis() - bas < azamiBeklemeSn * 1000L) {
+-                    if (Bukkit.getServer() != null) {
+-                        final net.minecraft.server.MinecraftServer ms = net.minecraft.server.MinecraftServer.getServer();
+-                        if (ms != null && ms.isRunning() && ms.getTickCount() > 40) break;
++                // Hazir olma: ana thread'e bir gorev birak; sunucu ana dongusune girip gorevleri islemeye basladiginda calisir
++                final java.util.concurrent.atomic.AtomicBoolean hazir = new java.util.concurrent.atomic.AtomicBoolean(false);
++                boolean birakildi = false;
++                long dunyaHazir = 0;
++                long sonBilgi = bas;
++                while (!hazir.get() && System.currentTimeMillis() - bas < azamiBeklemeSn * 1000L) {
++                    // dunyalar yuklendi ve plugin'ler etkinlesti (ya da dunyalar 30 sn'dir hazir) -> son adim icin ana thread'e gorev
++                    if (!birakildi && Bukkit.getServer() != null && !Bukkit.getWorlds().isEmpty()) {
++                        if (dunyaHazir == 0) dunyaHazir = System.currentTimeMillis();
++                        boolean pluginler = true;
++                        for (final org.bukkit.plugin.Plugin p : Bukkit.getPluginManager().getPlugins()) if (!p.isEnabled()) pluginler = false;
++                        if (pluginler || System.currentTimeMillis() - dunyaHazir > 30_000L) {
++                            net.minecraft.server.MinecraftServer.getServer().execute(() -> hazir.set(true));
++                            birakildi = true;
++                        }
+                     }
+-                    Thread.sleep(500);
++                    if (System.currentTimeMillis() - sonBilgi > 30_000L) {
++                        sonBilgi = System.currentTimeMillis();
++                        System.out.println("[LivaNs] Kesintisiz: sunucunun hazır olması bekleniyor...");
++                    }
++                    Thread.sleep(250);
+                 }
+                 Thread.sleep(1000);
+                 final String c = komut("GONDER");
+-- 
+2.43.0
+

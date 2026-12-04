@@ -1,0 +1,77 @@
+name: Motor (LivaNsCore 1.21.11)
+
+on:
+  push:
+    paths: ["motor/**", ".github/workflows/motor.yml"]
+  pull_request:
+    paths: ["motor/**", ".github/workflows/motor.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  derle-ve-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          # 25: test sunuculari (yeni plugin'ler, or. WorldEdit, Java 25 istiyor); 21 (son = varsayilan): Leaf derlemesi
+          java-version: |
+            25
+            21
+      - name: Gradle onbellegini geri yukle
+        id: gradle-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-leaf-${{ hashFiles('motor/upstream.env') }}-${{ github.run_id }}
+          restore-keys: |
+            gradle-leaf-${{ hashFiles('motor/upstream.env') }}-
+            gradle-leaf-
+      - name: Git kimligi (paperweight yama uygulamak icin)
+        run: |
+          git config --global user.name "livans-ci"
+          git config --global user.email "livans-ci@localhost"
+      - name: LivaNsCore ajani testleri (konsol cevirisi, bekleme sunucusu)
+        run: motor/livans-ajan/build.sh && motor/livans-ajan/test/run-tests.sh
+      - name: Motoru derle (Leaf + yamalar + LivaNsCore ajani + JarGuard)
+        run: motor/build.sh
+      # Onbellek, testler basarisiz olsa bile derleme biter bitmez kaydedilir (sonraki derlemeler ~5-8 dk).
+      - name: Gradle onbellegini kaydet
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-leaf-${{ hashFiles('motor/upstream.env') }}-${{ github.run_id }}
+      - name: Gercek sunucu testi (Kalkan + test plugin'i)
+        env:
+          SMOKE_DIR: ${{ runner.temp }}/smoke
+          JAVA_BIN: ${{ env.JAVA_HOME_25_X64 }}/bin/java
+        run: motor/test/smoke.sh motor/dist/livanscore-1.21.11.jar
+      - name: Uyumluluk testi (populer gercek plugin'ler, Kalkan audit modu)
+        env:
+          UYUM_DIR: ${{ runner.temp }}/uyum
+          JAVA_BIN: ${{ env.JAVA_HOME_25_X64 }}/bin/java
+        run: motor/test/uyumluluk.sh motor/dist/livanscore-1.21.11.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: livanscore-1.21.11
+          path: |
+            motor/dist/livanscore-1.21.11.jar
+            motor/dist/livanscore-1.21.11.jar.sha256
+            motor/dist/baslat.bat
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-loglari
+          path: |
+            ${{ runner.temp }}/smoke/server.log
+            ${{ runner.temp }}/uyum/server.log
+          if-no-files-found: ignore

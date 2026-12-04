@@ -1,0 +1,66 @@
+From 68fa6c46fc6aeac1126f7e4e119beeea6e755da1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 09:31:05 +0300
+Subject: [PATCH] LivaNsCore: X-ray kalkani (misc.livans.xray-kalkani, Paper
+ anti-xray her dunyada acik)
+
+---
+ .../src/main/java/net/livanscore/XrayKalkani.java  | 14 ++++++++++++++
+ .../org/dreeam/leaf/command/LivaNsCommand.java     |  2 ++
+ .../leaf/config/modules/misc/LivaNsAraclar.java    |  6 ++++++
+ 3 files changed, 22 insertions(+)
+ create mode 100644 leaf-server/src/main/java/net/livanscore/XrayKalkani.java
+
+diff --git a/leaf-server/src/main/java/net/livanscore/XrayKalkani.java b/leaf-server/src/main/java/net/livanscore/XrayKalkani.java
+new file mode 100644
+index 00000000..431f111b
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/XrayKalkani.java
+@@ -0,0 +1,14 @@
++package net.livanscore;
++
++/**
++ * LivaNsCore X-ray kalkani: Paper'in dahili maden gizleme sistemini (anti-xray, motor modu 1 "gizle") her dunyada acar.
++ * Etrafi tamamen kapali madenler istemciye tas gibi gonderilir; X-ray paketi/kaynak paketiyle gorunmez. Ayarlar
++ * (gizlenen bloklar, yukseklik) paper-world-defaults.yml anticheat.anti-xray altindan okunur. Dunya yuklenirken uygulanir.
++ */
++public final class XrayKalkani {
++    private XrayKalkani() {
++    }
++
++    /** leaf-global.yml: misc.livans.xray-kalkani (varsayilan acik). */
++    public static volatile boolean zorla = true;
++}
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+index aeec277a..e87c93f6 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+@@ -184,6 +184,8 @@ public final class LivaNsCommand extends Command {
+             ? "seviye " + net.livanscore.Otopilot.seviye() + " - " + net.livanscore.Otopilot.aciklama(net.livanscore.Otopilot.seviye())
+             : "kapalı"));
+         s.sendMessage(satir("Savaş modu", net.livanscore.SavasModu.ozet()));
++        s.sendMessage(satir("X-ray kalkanı", net.livanscore.XrayKalkani.zorla ? "açık" : "kapalı (dünya ayarına bağlı)"));
++        s.sendMessage(satir("Discord", net.livanscore.Discord.acik() ? "açık" : "kapalı (/lvn discord)"));
+         for (final World w : Bukkit.getWorlds()) {
+             s.sendMessage(Component.text("  ➤ ", BORDO).append(Component.text(w.getName(), KIRMIZI))
+                 .append(Component.text("  chunk: " + w.getLoadedChunks().length
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+index 24ea61eb..652d91d5 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+@@ -89,6 +89,12 @@ public class LivaNsAraclar extends ConfigModules {
+         net.livanscore.Discord.restart = config.getBoolean(d + ".olaylar.yeniden-baslatma", true);
+         net.livanscore.Discord.jarguard = config.getBoolean(d + ".olaylar.jarguard", true);
+         net.livanscore.Discord.yedek = config.getBoolean(d + ".olaylar.yedek", true);
++        net.livanscore.XrayKalkani.zorla = config.getBoolean(getBasePath() + ".xray-kalkani", true,
++            config.pickStringRegionBased(
++                """
++                    LivaNsCore x-ray shield: forces Paper's built-in anti-xray (engine mode from paper-world config, default HIDE)
++                    on in every world. Applied when worlds load (restart needed). TR: Madenleri X-ray'den gizler (yeniden baslatma gerekir).""",
++                "LivaNsCore 反矿透."));
+         final String y = getBasePath() + ".yedek";
+         net.livanscore.Yedek.enabled = config.getBoolean(y + ".enabled", true,
+             config.pickStringRegionBased(
+-- 
+2.43.0
+

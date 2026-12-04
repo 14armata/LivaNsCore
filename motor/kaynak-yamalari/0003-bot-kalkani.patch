@@ -1,0 +1,16 @@
+--- a/leaf-server/src/minecraft/java/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
++++ b/leaf-server/src/minecraft/java/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
+@@ -199,6 +199,13 @@
+         this.requestedUuid = packet.profileId();
+         // Paper end - Validate usernames
+         this.requestedUsername = packet.name();
++        // LivaNsCore start - bot kalkani
++        final String livansRed = net.livanscore.BotKalkani.giris(this.requestedUsername, this.connection.getRemoteAddress());
++        if (livansRed != null) {
++            this.disconnect(livansRed);
++            return;
++        }
++        // LivaNsCore end - bot kalkani
+         GameProfile singleplayerProfile = this.server.getSingleplayerProfile();
+         if (singleplayerProfile != null && this.requestedUsername.equalsIgnoreCase(singleplayerProfile.name())) {
+             this.startClientVerification(singleplayerProfile);

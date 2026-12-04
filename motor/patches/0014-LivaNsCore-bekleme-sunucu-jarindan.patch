@@ -1,0 +1,55 @@
+From 53326fd80204f17f86815435d6c776f742ad0284 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 10:00:55 +0300
+Subject: [PATCH] LivaNsCore: kesintisiz yeniden baslatma bekleme sunucusunu
+ sunucu jar'indan cikarir
+
+---
+ .../main/java/net/livanscore/Kesintisiz.java  | 24 +++++++++++++++----
+ 1 file changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+index cbc1e551..b3e70cdf 100644
+--- a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
++++ b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+@@ -177,7 +177,7 @@ public final class Kesintisiz {
+             kapat();
+             return;
+         }
+-        final String calismaJar = System.getProperty("kalkan.runtime.jar");
++        final String calismaJar = System.getProperty("livans.server.jar"); // bekleme sunucusu siniflari bu jar'in kokunde
+         if (calismaJar == null || !new File(calismaJar).isFile()) {
+             Log.warning("Kesintisiz yeniden başlatma: bekleme sunucusu bulunamadı (LivaNsCore jar'ı ile mi açıldı?). Normal yeniden başlatılıyor.");
+             kapat();
+@@ -195,9 +195,25 @@ public final class Kesintisiz {
+     private static void devret(final String calismaJar, final int port, final String ip, final List<Player> oyuncular) {
+         Process bekleme = null;
+         try {
+-            final Path jar = Path.of("cache", "livans", "bekleme.jar");
+-            Files.createDirectories(jar.getParent());
+-            Files.copy(Path.of(calismaJar), jar, StandardCopyOption.REPLACE_EXISTING);
++            // Sadece bekleme sunucusu siniflarini cikar (sunucu jar'i guncellenirken kilitli kalmasin)
++            final Path jar = Path.of("cache", "livans", "bekleme");
++            final Path paket = jar.resolve("net").resolve("livans");
++            Files.createDirectories(paket);
++            try (java.util.jar.JarFile jf = new java.util.jar.JarFile(calismaJar)) {
++                final java.util.Enumeration<java.util.jar.JarEntry> en = jf.entries();
++                int n = 0;
++                while (en.hasMoreElements()) {
++                    final java.util.jar.JarEntry e = en.nextElement();
++                    final String ad = e.getName();
++                    if (ad.startsWith("net/livans/Bekleme") && ad.endsWith(".class")) {
++                        try (java.io.InputStream in = jf.getInputStream(e)) {
++                            Files.copy(in, paket.resolve(ad.substring("net/livans/".length())), StandardCopyOption.REPLACE_EXISTING);
++                        }
++                        n++;
++                    }
++                }
++                if (n == 0) throw new IllegalStateException("sunucu jar'inda bekleme sunucusu yok");
++            }
+             Files.deleteIfExists(KONTROL);
+             Files.createDirectories(Path.of("logs"));
+             final String java = ProcessHandle.current().info().command().orElse("java");
+-- 
+2.43.0
+

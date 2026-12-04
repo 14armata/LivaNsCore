@@ -1,0 +1,439 @@
+From 89e216f38f432df0be4f64758c988cefaefbfd7b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 01:38:11 +0300
+Subject: [PATCH] LivaNsCore: oto-pilot, canli lag haritasi, plugin maliyet
+ olcer komutu
+
+- Oto-pilot (misc.livans.oto-pilot): yuk 30 sn esigi asarsa simulasyon mesafesi, dogal mob uremesi
+  ve gorus mesafesi kademeli kisilir; 60 sn sakinlikte geri acilir. Sadece calisma zamani.
+- /livans harita [yaricap]: yogun chunk sinirlari 30 sn renkli parcacikla gosterilir (sadece yonetici gorur).
+- /livans pluginler: plugin basina ana thread maliyeti (olcum kodu: motor/kaynak-yamalari/0002).
+- /livans otopilot, durum ekraninda oto-pilot seviyesi.
+---
+ .../main/java/net/livanscore/LagHaritasi.java | 147 ++++++++++++++++++
+ .../main/java/net/livanscore/Otopilot.java    | 114 ++++++++++++++
+ .../dreeam/leaf/command/LivaNsCommand.java    |  54 ++++++-
+ .../config/modules/misc/LivaNsAraclar.java    |  28 +++-
+ 4 files changed, 340 insertions(+), 3 deletions(-)
+ create mode 100644 leaf-server/src/main/java/net/livanscore/LagHaritasi.java
+ create mode 100644 leaf-server/src/main/java/net/livanscore/Otopilot.java
+
+diff --git a/leaf-server/src/main/java/net/livanscore/LagHaritasi.java b/leaf-server/src/main/java/net/livanscore/LagHaritasi.java
+new file mode 100644
+index 00000000..d039f373
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/LagHaritasi.java
+@@ -0,0 +1,147 @@
++package net.livanscore;
++
++import net.kyori.adventure.text.Component;
++import net.kyori.adventure.text.format.NamedTextColor;
++import org.bukkit.Bukkit;
++import org.bukkit.Chunk;
++import org.bukkit.Color;
++import org.bukkit.Location;
++import org.bukkit.Material;
++import org.bukkit.Particle;
++import org.bukkit.World;
++import org.bukkit.block.BlockState;
++import org.bukkit.command.CommandSender;
++import org.bukkit.entity.Entity;
++import org.bukkit.entity.Player;
++import org.jspecify.annotations.Nullable;
++
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.List;
++import java.util.Locale;
++import java.util.UUID;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.Executors;
++import java.util.concurrent.ScheduledExecutorService;
++import java.util.concurrent.ScheduledFuture;
++import java.util.concurrent.TimeUnit;
++
++/**
++ * LivaNsCore canli lag haritasi: /lvn harita. Yoneticinin cevresindeki yogun chunk'larin sinirlarini
++ * 30 saniye boyunca renkli parcaciklarla cizer (sadece o yonetici gorur). Kirmizi = cok yogun, sari = orta.
++ * Puan = varlik sayisi + blok varligi sayisi + 3 x huni.
++ */
++public final class LagHaritasi {
++
++    private LagHaritasi() {
++    }
++
++    private static final int SURE_SN = 30;
++    private static final ScheduledExecutorService ZAMANLAYICI = Executors.newSingleThreadScheduledExecutor(r -> {
++        final Thread t = new Thread(r, "LivaNs Lag Haritasi");
++        t.setDaemon(true);
++        return t;
++    });
++    private static final ConcurrentHashMap<UUID, ScheduledFuture<?>> ACIK = new ConcurrentHashMap<>();
++
++    private record Yogun(int cx, int cz, int puan, int varlik, int blok, int huni) {}
++
++    public static void goster(final CommandSender s, final @Nullable String yaricapYazi) {
++        if (!(s instanceof Player p)) {
++            s.sendMessage(Component.text("LivaNs: /lvn harita sadece oyun içinden kullanılır. Konsolda: /lvn lag", NamedTextColor.RED));
++            return;
++        }
++        final ScheduledFuture<?> eski = ACIK.remove(p.getUniqueId());
++        if (eski != null) {
++            eski.cancel(false);
++            if (yaricapYazi == null) {
++                p.sendMessage(Component.text("LivaNs: lag haritası kapatıldı.", NamedTextColor.GRAY));
++                return;
++            }
++        }
++        int r = 6;
++        if (yaricapYazi != null) {
++            try {
++                r = Math.max(1, Math.min(12, Integer.parseInt(yaricapYazi)));
++            } catch (NumberFormatException e) {
++                p.sendMessage(Component.text("LivaNs: yarıçap 1-12 arası bir sayı olmalı.", NamedTextColor.RED));
++                return;
++            }
++        }
++        final World w = p.getWorld();
++        final int pcx = p.getLocation().getBlockX() >> 4, pcz = p.getLocation().getBlockZ() >> 4;
++        final List<Yogun> liste = new ArrayList<>();
++        for (int dx = -r; dx <= r; dx++) {
++            for (int dz = -r; dz <= r; dz++) {
++                final int cx = pcx + dx, cz = pcz + dz;
++                if (!w.isChunkLoaded(cx, cz)) continue;
++                final Chunk ch = w.getChunkAt(cx, cz);
++                int varlik = 0;
++                for (final Entity e : ch.getEntities()) if (!(e instanceof Player)) varlik++;
++                final BlockState[] tes = ch.getTileEntities(false);
++                int huni = 0;
++                for (final BlockState b : tes) if (b.getType() == Material.HOPPER) huni++;
++                final int puan = varlik + tes.length + 3 * huni;
++                if (puan >= 20) liste.add(new Yogun(cx, cz, puan, varlik, tes.length, huni));
++            }
++        }
++        liste.sort(Comparator.comparingInt(Yogun::puan).reversed());
++        final List<Yogun> cizilecek = List.copyOf(liste.subList(0, Math.min(10, liste.size())));
++        if (cizilecek.isEmpty()) {
++            p.sendMessage(Component.text("LivaNs: " + r + " chunk çevrende yoğun bir yer yok. Temiz!", NamedTextColor.GREEN));
++            return;
++        }
++        final int enYuksek = cizilecek.get(0).puan();
++        p.sendMessage(Component.text("LivaNs lag haritası: " + cizilecek.size() + " yoğun chunk " + SURE_SN
++            + " sn boyunca işaretlendi (kırmızı = en yoğun). Kapatmak için: /lvn harita", NamedTextColor.GRAY));
++        for (final Yogun y : cizilecek) {
++            p.sendMessage(Component.text(String.format(Locale.ROOT, "  %d puan  ", y.puan()), renk(y.puan(), enYuksek))
++                .append(Component.text(String.format(Locale.ROOT, "x %d, z %d  (%d varlık, %d blok varlığı%s)",
++                    y.cx() * 16 + 8, y.cz() * 16 + 8, y.varlik(), y.blok(), y.huni() > 0 ? ", " + y.huni() + " huni" : ""),
++                    NamedTextColor.GRAY)));
++        }
++
++        final UUID id = p.getUniqueId();
++        final long bitis = System.currentTimeMillis() + SURE_SN * 1000L;
++        final ScheduledFuture<?>[] gorev = new ScheduledFuture<?>[1];
++        gorev[0] = ZAMANLAYICI.scheduleAtFixedRate(() -> {
++            if (System.currentTimeMillis() > bitis) {
++                ACIK.remove(id, gorev[0]);
++                gorev[0].cancel(false);
++                return;
++            }
++            net.minecraft.server.MinecraftServer.getServer().execute(() -> ciz(id, w, cizilecek, enYuksek));
++        }, 0, 500, TimeUnit.MILLISECONDS);
++        ACIK.put(id, gorev[0]);
++    }
++
++    private static NamedTextColor renk(final int puan, final int enYuksek) {
++        final double o = (double) puan / Math.max(1, enYuksek);
++        return o >= 0.66 ? NamedTextColor.RED : o >= 0.33 ? NamedTextColor.GOLD : NamedTextColor.YELLOW;
++    }
++
++    private static void ciz(final UUID id, final World w, final List<Yogun> liste, final int enYuksek) {
++        final Player p = Bukkit.getPlayer(id);
++        if (p == null || !p.isOnline() || p.getWorld() != w) {
++            final ScheduledFuture<?> g = ACIK.remove(id);
++            if (g != null) g.cancel(false);
++            return;
++        }
++        final Location pl = p.getLocation();
++        final double y = pl.getY() + 1.2;
++        for (final Yogun c : liste) {
++            final double o = (double) c.puan() / Math.max(1, enYuksek);
++            final Color renk = o >= 0.66 ? Color.fromRGB(230, 30, 40) : o >= 0.33 ? Color.fromRGB(255, 140, 0) : Color.fromRGB(255, 220, 40);
++            final Particle.DustOptions toz = new Particle.DustOptions(renk, 1.6f);
++            final double x0 = c.cx() * 16, z0 = c.cz() * 16;
++            for (int i = 0; i <= 16; i += 2) {
++                p.spawnParticle(Particle.DUST, x0 + i, y, z0, 1, 0, 0, 0, 0, toz);
++                p.spawnParticle(Particle.DUST, x0 + i, y, z0 + 16, 1, 0, 0, 0, 0, toz);
++                p.spawnParticle(Particle.DUST, x0, y, z0 + i, 1, 0, 0, 0, 0, toz);
++                p.spawnParticle(Particle.DUST, x0 + 16, y, z0 + i, 1, 0, 0, 0, 0, toz);
++            }
++            // merkezde dikey sutun: uzaktan da gorulsun
++            for (int k = 0; k < 6; k++) p.spawnParticle(Particle.DUST, x0 + 8, y + k, z0 + 8, 1, 0, 0, 0, 0, toz);
++        }
++    }
++}
+diff --git a/leaf-server/src/main/java/net/livanscore/Otopilot.java b/leaf-server/src/main/java/net/livanscore/Otopilot.java
+new file mode 100644
+index 00000000..06569dc6
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/Otopilot.java
+@@ -0,0 +1,114 @@
++package net.livanscore;
++
++import org.bukkit.Bukkit;
++import org.bukkit.World;
++import org.bukkit.entity.SpawnCategory;
++
++import java.util.EnumMap;
++import java.util.HashMap;
++import java.util.Locale;
++import java.util.Map;
++import java.util.logging.Logger;
++
++/**
++ * LivaNsCore Oto-pilot: sunucu uzun sure yavaslarsa ayarlari kademeli kisar, sakinlesince geri acar.
++ * Seviye 1: simulasyon mesafesi -2 (en az 4). Seviye 2: dogal mob uremesi yariya. Seviye 3: gorus mesafesi -3 (en az 6).
++ * Sadece calisma zamani degisikligi: dosyadaki ayarlara dokunmaz, yeniden baslatinca her sey eski haline doner.
++ */
++public final class Otopilot {
++
++    private Otopilot() {
++    }
++
++    public static volatile boolean enabled = true;
++    public static volatile double esikMspt = 45.0;
++
++    private static final Logger LOG = Logger.getLogger("LivaNs");
++    private static final int MAKS = 3;
++
++    private static volatile int seviye = 0;
++    private static int yuksek = 0, dusuk = 0; // sadece izleyici thread'i yazar
++
++    private record Orijinal(int sim, int gorus, Map<SpawnCategory, Integer> limit) {}
++
++    private static final Map<String, Orijinal> ORIJINAL = new HashMap<>(); // sadece ana thread
++
++    public static int seviye() {
++        return seviye;
++    }
++
++    /** Izleyici thread'inden 10 sn'de bir cagrilir: ort = ortalama tick suresi (ms). */
++    public static void olc(final double ort) {
++        if (!enabled) {
++            if (seviye != 0) uygula(0, ort);
++            yuksek = dusuk = 0;
++            return;
++        }
++        if (ort >= esikMspt) {
++            yuksek++;
++            dusuk = 0;
++            if (yuksek >= 3 && seviye < MAKS) { // 30 sn suren yuk
++                yuksek = 0;
++                uygula(seviye + 1, ort);
++            }
++        } else if (ort < esikMspt * 0.7) {
++            dusuk++;
++            yuksek = 0;
++            if (dusuk >= 6 && seviye > 0) { // 60 sn sakin
++                dusuk = 0;
++                uygula(seviye - 1, ort);
++            }
++        } else {
++            yuksek = dusuk = 0;
++        }
++    }
++
++    private static void uygula(final int yeni, final double ort) {
++        final int eski = seviye;
++        seviye = yeni;
++        net.minecraft.server.MinecraftServer.getServer().execute(() -> {
++            try {
++                for (final World w : Bukkit.getWorlds()) ayarla(w, yeni);
++                if (yeni == 0) ORIJINAL.clear();
++                LOG.info(String.format(Locale.ROOT, "Oto-pilot: seviye %d -> %d (tick süresi %.1f ms). %s",
++                    eski, yeni, ort, aciklama(yeni)));
++            } catch (Throwable t) {
++                LOG.warning("Oto-pilot: ayar uygulanamadı: " + t);
++            }
++        });
++    }
++
++    public static String aciklama(final int s) {
++        return switch (s) {
++            case 0 -> "Tüm ayarlar normal.";
++            case 1 -> "Simülasyon mesafesi kısıldı.";
++            case 2 -> "Simülasyon mesafesi kısıldı, doğal mob üremesi yarıya indi.";
++            default -> "Simülasyon ve görüş mesafesi kısıldı, doğal mob üremesi yarıya indi.";
++        };
++    }
++
++    private static void ayarla(final World w, final int s) {
++        Orijinal o = ORIJINAL.get(w.getName());
++        if (o == null) {
++            final Map<SpawnCategory, Integer> lim = new EnumMap<>(SpawnCategory.class);
++            for (final SpawnCategory c : SpawnCategory.values()) {
++                if (c == SpawnCategory.MISC) continue;
++                try {
++                    lim.put(c, w.getSpawnLimit(c));
++                } catch (IllegalArgumentException ignored) {
++                    // bu kategori icin sinir yok
++                }
++            }
++            o = new Orijinal(w.getSimulationDistance(), w.getViewDistance(), lim);
++            ORIJINAL.put(w.getName(), o);
++        }
++        final int sim = s >= 1 ? Math.max(4, o.sim() - 2) : o.sim();
++        final int gorus = s >= 3 ? Math.max(6, o.gorus() - 3) : o.gorus();
++        if (w.getSimulationDistance() != sim) w.setSimulationDistance(sim);
++        if (w.getViewDistance() != gorus) w.setViewDistance(gorus);
++        for (final Map.Entry<SpawnCategory, Integer> e : o.limit().entrySet()) {
++            final int hedef = s >= 2 ? Math.max(1, e.getValue() / 2) : e.getValue();
++            if (w.getSpawnLimit(e.getKey()) != hedef) w.setSpawnLimit(e.getKey(), hedef);
++        }
++    }
++}
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+index 38ca2ce0..de636e81 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+@@ -47,7 +47,7 @@ public final class LivaNsCommand extends Command {
+     private static final TextColor BORDO = TextColor.color(0x8A1C24);
+     private static final TextColor GRI = TextColor.color(0xA8A8A8);
+     private static final TextColor BEYAZ = TextColor.color(0xEEEEEE);
+-    private static final List<String> ALT = List.of("durum", "lag", "oyuncu", "jarguard", "yardim");
++    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "jarguard", "yardim");
+ 
+     public LivaNsCommand() {
+         super(COMMAND_LABEL);
+@@ -73,6 +73,9 @@ public final class LivaNsCommand extends Command {
+             switch (alt) {
+                 case "durum", "d" -> durum(sender);
+                 case "lag", "l" -> lag(sender);
++                case "harita", "h" -> net.livanscore.LagHaritasi.goster(sender, args.length > 1 ? args[1] : null);
++                case "otopilot", "op" -> otopilot(sender);
++                case "pluginler", "p" -> pluginler(sender);
+                 case "oyuncu", "o" -> oyuncu(sender, args.length > 1 ? args[1] : null);
+                 case "jarguard", "jg" -> jarguard(sender);
+                 default -> yardim(sender);
+@@ -172,6 +175,9 @@ public final class LivaNsCommand extends Command {
+         s.sendMessage(satir("Bellek", Component.text(kullanilan + " / " + max + " MB (%" + yuzde + ")",
+             yuzde < 75 ? NamedTextColor.GREEN : yuzde < 90 ? NamedTextColor.YELLOW : NamedTextColor.RED)));
+         s.sendMessage(satir("Oyuncu", Bukkit.getOnlinePlayers().size() + " / " + Bukkit.getMaxPlayers()));
++        s.sendMessage(satir("Oto-pilot", net.livanscore.Otopilot.enabled
++            ? "seviye " + net.livanscore.Otopilot.seviye() + " - " + net.livanscore.Otopilot.aciklama(net.livanscore.Otopilot.seviye())
++            : "kapalı"));
+         for (final World w : Bukkit.getWorlds()) {
+             s.sendMessage(Component.text("  ➤ ", BORDO).append(Component.text(w.getName(), KIRMIZI))
+                 .append(Component.text("  chunk: " + w.getLoadedChunks().length
+@@ -261,6 +267,49 @@ public final class LivaNsCommand extends Command {
+             (System.nanoTime() - t0) / 1e6), GRI));
+     }
+ 
++    // ---------------------------------------------------------------- pluginler
++
++    private static void pluginler(final CommandSender s) {
++        baslik(s, "Plugin maliyeti");
++        if (!net.livanscore.PluginMaliyet.acik) {
++            s.sendMessage(Component.text(" Ölçüm kapalı (leaf-global.yml: misc.livans.plugin-olcum).", GRI));
++            return;
++        }
++        final List<net.livanscore.PluginMaliyet.Satir> liste = net.livanscore.PluginMaliyet.rapor(10);
++        final double sure = net.livanscore.PluginMaliyet.raporSuresi();
++        s.sendMessage(Component.text(String.format(Locale.ROOT, " Son %.0f sn, ana thread (tick) süresi. Tick bütçesi 50 ms.", sure), GRI));
++        if (liste.isEmpty()) {
++            s.sendMessage(Component.text(" Henüz ölçüm yok.", GRI));
++            return;
++        }
++        double toplam = 0;
++        for (final net.livanscore.PluginMaliyet.Satir r : liste) {
++            toplam += r.msTick();
++            final NamedTextColor c = r.msTick() >= 10 ? NamedTextColor.RED : r.msTick() >= 3 ? NamedTextColor.GOLD
++                : r.msTick() >= 1 ? NamedTextColor.YELLOW : NamedTextColor.GREEN;
++            s.sendMessage(Component.text(String.format(Locale.ROOT, "  %6.2f ms/tick ", r.msTick()), c)
++                .append(Component.text(String.format(Locale.ROOT, "%5.1f%% ", r.yuzde()), GRI))
++                .append(Component.text(r.plugin(), BEYAZ))
++                .append(Component.text(String.format(Locale.ROOT, "  (%,.0f çağrı/sn)", r.cagriSaniye()), GRI)));
++        }
++        s.sendMessage(satir("İlk 10 toplam", Component.text(String.format(Locale.ROOT, "%.2f ms/tick", toplam),
++            toplam >= 25 ? NamedTextColor.RED : toplam >= 10 ? NamedTextColor.GOLD : NamedTextColor.GREEN)));
++        s.sendMessage(satir("Tick süresi (ort.)", mspt(Bukkit.getAverageTickTime())));
++    }
++
++    // ---------------------------------------------------------------- otopilot
++
++    private static void otopilot(final CommandSender s) {
++        baslik(s, "Oto-pilot");
++        final int sv = net.livanscore.Otopilot.seviye();
++        s.sendMessage(satir("Durum", net.livanscore.Otopilot.enabled ? "açık" : "kapalı (leaf-global.yml: misc.livans.oto-pilot)"));
++        s.sendMessage(satir("Seviye", Component.text(sv + " / 3", sv == 0 ? NamedTextColor.GREEN : sv == 1 ? NamedTextColor.YELLOW : NamedTextColor.RED)));
++        s.sendMessage(satir("Ne yapıldı", net.livanscore.Otopilot.aciklama(sv)));
++        s.sendMessage(satir("Eşik", String.format(Locale.ROOT, "%.0f ms (30 sn aşılırsa bir seviye kısar, 60 sn sakinlikte geri açar)",
++            net.livanscore.Otopilot.esikMspt)));
++        s.sendMessage(satir("Tick süresi (ort.)", mspt(Bukkit.getAverageTickTime())));
++    }
++
+     // ---------------------------------------------------------------- oyuncu
+ 
+     private static void oyuncu(final CommandSender s, final @Nullable String ad) {
+@@ -344,7 +393,10 @@ public final class LivaNsCommand extends Command {
+         baslik(s, "Komutlar");
+         yardimSatir(s, "durum", "TPS, tick süresi, bellek, dünyalar");
+         yardimSatir(s, "lag", "En kalabalık chunk'lar (tıkla, ışınlan)");
++        yardimSatir(s, "harita [yarıçap]", "Yakındaki lag kaynaklarını parçacıkla göster");
+         yardimSatir(s, "oyuncu [ad]", "Ping listesi / oyuncu bilgisi");
++        yardimSatir(s, "otopilot", "Otomatik yük ayarının durumu");
++        yardimSatir(s, "pluginler", "Hangi plugin sunucuyu ne kadar yoruyor");
+         yardimSatir(s, "jarguard", "Plugin güvenlik taraması özeti");
+         s.sendMessage(Component.text(" Ayarları yenile: /leaf reload", GRI));
+     }
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+index 777ab6ab..5bac7253 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+@@ -38,7 +38,24 @@ public class LivaNsAraclar extends ConfigModules {
+             config.pickStringRegionBased(
+                 "Threshold in ms (20-1000). TR: Esik (ms). 50 ms = 20 TPS.",
+                 "阈值 (毫秒)."))));
+-        if (lagUyarisi) baslat();
++        net.livanscore.Otopilot.enabled = config.getBoolean(getBasePath() + ".oto-pilot.enabled", true,
++            config.pickStringRegionBased(
++                """
++                    LivaNsCore auto-pilot: when the server stays slow for 30s, temporarily lowers simulation distance,
++                    then natural mob spawning, then view distance; restores step by step after 60s of calm. Runtime only.
++                    TR: Sunucu 30 sn yavas kalirsa simulasyon mesafesi, mob uremesi ve gorus mesafesi gecici kisilir;
++                    60 sn sakinlikte geri acilir. Dosyadaki ayarlar degismez.""",
++                "LivaNsCore 自动驾驶: 服务器持续卡顿时临时降低模拟距离/刷怪/视距."));
++        net.livanscore.Otopilot.esikMspt = Math.max(30.0, Math.min(200.0, config.getDouble(getBasePath() + ".oto-pilot.esik-mspt", 45.0,
++            config.pickStringRegionBased("Threshold in ms (30-200). TR: Esik (ms).", "阈值 (毫秒)."))));
++        net.livanscore.PluginMaliyet.acik = config.getBoolean(getBasePath() + ".plugin-olcum", true,
++            config.pickStringRegionBased(
++                """
++                    LivaNsCore plugin cost meter (/livans pluginler): measures main-thread time of each plugin's
++                    event listeners and scheduled tasks. Cost: two System.nanoTime() calls per call.
++                    TR: Hangi plugin'in tick'ten ne kadar pay aldigini olcer (/lvn pluginler).""",
++                "LivaNsCore 插件耗时统计 (/livans pluginler)."));
++        baslat();
+     }
+ 
+     private static synchronized void baslat() {
+@@ -51,10 +68,17 @@ public class LivaNsAraclar extends ConfigModules {
+         final long[] durum = new long[2]; // [0] ust uste asim sayisi, [1] son uyari zamani
+         ex.scheduleAtFixedRate(() -> {
+             try {
+-                if (!lagUyarisi || org.bukkit.Bukkit.getServer() == null) return;
++                net.livanscore.PluginMaliyet.pencereKaydet(); // /lvn pluginler icin 10 sn'lik olcum penceresi
++            } catch (Throwable ignored) {
++                // olcum henuz hazir degil
++            }
++            try {
++                if (org.bukkit.Bukkit.getServer() == null) return;
+                 final net.minecraft.server.MinecraftServer ms = net.minecraft.server.MinecraftServer.getServer();
+                 if (ms == null || !ms.isRunning() || ms.getTickCount() < 1200) return; // acilistan ilk ~1 dk sayma
+                 final double ort = org.bukkit.Bukkit.getAverageTickTime();
++                net.livanscore.Otopilot.olc(ort);
++                if (!lagUyarisi) return;
+                 if (ort < lagUyarisiMspt) {
+                     durum[0] = 0;
+                     return;
+-- 
+2.43.0
+

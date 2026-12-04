@@ -1,0 +1,211 @@
+From 9e1cdfa83fa97b5252753a7481a0626d3339dc92 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 01:43:01 +0300
+Subject: [PATCH] LivaNsCore: bot kalkani (/livans kalkan,
+ misc.livans.bot-kalkani)
+
+Kisa surede cok sayida hic girmemis hesap baglanirsa yeni girisler gecici durdurulur;
+daha once girmis oyuncular etkilenmez. Giris kontrolu: motor/kaynak-yamalari/0003.
+---
+ .../main/java/net/livanscore/BotKalkani.java  | 114 ++++++++++++++++++
+ .../dreeam/leaf/command/LivaNsCommand.java    |  20 ++-
+ .../config/modules/misc/LivaNsAraclar.java    |  10 ++
+ 3 files changed, 143 insertions(+), 1 deletion(-)
+ create mode 100644 leaf-server/src/main/java/net/livanscore/BotKalkani.java
+
+diff --git a/leaf-server/src/main/java/net/livanscore/BotKalkani.java b/leaf-server/src/main/java/net/livanscore/BotKalkani.java
+new file mode 100644
+index 00000000..2d698547
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/BotKalkani.java
+@@ -0,0 +1,114 @@
++package net.livanscore;
++
++import org.bukkit.Bukkit;
++import org.bukkit.OfflinePlayer;
++import org.jspecify.annotations.Nullable;
++
++import java.net.InetSocketAddress;
++import java.net.SocketAddress;
++import java.util.concurrent.ConcurrentLinkedDeque;
++import java.util.concurrent.atomic.AtomicLong;
++import java.util.logging.Logger;
++
++/**
++ * LivaNsCore bot kalkani. Sunucuya daha once girmis oyuncular HER ZAMAN girer. Kisa surede cok sayida
++ * yeni (hic girmemis) hesap baglanmaya calisirsa "saldiri modu" acilir: yeni hesaplar bir sure Turkce mesajla
++ * geri cevrilir. Restart sonrasi toplu giris yanlis alarm vermez, cunku sadece yeni hesaplar sayilir.
++ * Giris paketi (ServerLoginPacketListenerImpl.handleHello) agi thread'inden cagirir; thread-safe.
++ */
++public final class BotKalkani {
++
++    private BotKalkani() {
++    }
++
++    public static volatile boolean enabled = true;
++    public static volatile int yeniOyuncuEsik = 8;      // 10 sn icinde bu kadar yeni hesap -> saldiri
++    public static volatile int saldiriSuresiSn = 120;
++
++    private static final Logger LOG = Logger.getLogger("LivaNs");
++    private static final ConcurrentLinkedDeque<Long> YENI_GIRISLER = new ConcurrentLinkedDeque<>();
++    private static final AtomicLong SALDIRI_BITIS = new AtomicLong(0);
++    private static final AtomicLong ENGELLENEN = new AtomicLong(0);
++    private static final AtomicLong TOPLAM_ENGELLENEN = new AtomicLong(0);
++    private static volatile boolean elle = false;
++
++    public static boolean saldiriModu() {
++        return elle || System.currentTimeMillis() < SALDIRI_BITIS.get();
++    }
++
++    public static long toplamEngellenen() {
++        return TOPLAM_ENGELLENEN.get();
++    }
++
++    public static long kalanSaniye() {
++        return Math.max(0, (SALDIRI_BITIS.get() - System.currentTimeMillis()) / 1000);
++    }
++
++    /** /lvn kalkan ac|kapat */
++    public static void elle(final boolean ac) {
++        elle = ac;
++        if (!ac) SALDIRI_BITIS.set(0);
++        LOG.warning(ac ? "Bot kalkanı: saldırı modu ELLE açıldı. Yeni oyuncular giremez, eski oyuncular girebilir."
++            : "Bot kalkanı: saldırı modu kapatıldı.");
++    }
++
++    /**
++     * Giris denemesi. Reddedilecekse oyuncuya gosterilecek mesaj (renk kodlu), girebilirse null.
++     */
++    public static @Nullable String giris(final String ad, final SocketAddress adres) {
++        if (!enabled || ad == null) return null;
++        if (bilinen(ad)) return null;
++
++        final long simdi = System.currentTimeMillis();
++        YENI_GIRISLER.addLast(simdi);
++        while (true) {
++            final Long ilk = YENI_GIRISLER.peekFirst();
++            if (ilk == null || simdi - ilk <= 10_000L) break;
++            YENI_GIRISLER.pollFirst();
++        }
++        final int son10 = YENI_GIRISLER.size();
++        if (son10 >= yeniOyuncuEsik) {
++            final long eski = SALDIRI_BITIS.getAndSet(simdi + saldiriSuresiSn * 1000L);
++            if (eski < simdi) {
++                ENGELLENEN.set(0);
++                LOG.warning("Bot kalkanı: SALDIRI ALGILANDI (" + son10 + " yeni hesap / 10 sn). Yeni oyuncu girişleri "
++                    + saldiriSuresiSn + " sn durduruldu; daha önce girmiş oyuncular etkilenmez.");
++                izleyiciBaslat();
++            }
++        }
++        if (!saldiriModu()) return null;
++        ENGELLENEN.incrementAndGet();
++        TOPLAM_ENGELLENEN.incrementAndGet();
++        return "§cSunucu şu an bot saldırısı altında.\n§7Yeni oyuncu girişleri birkaç dakikalığına durduruldu.\n§7Lütfen biraz sonra tekrar dene.";
++    }
++
++    private static boolean bilinen(final String ad) {
++        try {
++            final OfflinePlayer op = Bukkit.getOfflinePlayerIfCached(ad);
++            return op != null && op.hasPlayedBefore();
++        } catch (Throwable t) {
++            return true; // emin degilsek engelleme
++        }
++    }
++
++    private static volatile Thread izleyici;
++
++    private static synchronized void izleyiciBaslat() {
++        if (izleyici != null && izleyici.isAlive()) return;
++        final Thread t = new Thread(() -> {
++            try {
++                while (System.currentTimeMillis() < SALDIRI_BITIS.get()) Thread.sleep(1000);
++                if (!elle) LOG.info("Bot kalkanı: saldırı modu sona erdi. Bu saldırıda " + ENGELLENEN.get() + " giriş engellendi.");
++            } catch (InterruptedException ignored) {
++                // kapanis
++            }
++        }, "LivaNs Bot Kalkani");
++        t.setDaemon(true);
++        izleyici = t;
++        t.start();
++    }
++
++    public static String adres(final SocketAddress a) {
++        return a instanceof InetSocketAddress i && i.getAddress() != null ? i.getAddress().getHostAddress() : String.valueOf(a);
++    }
++}
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+index de636e81..c5af8056 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+@@ -47,7 +47,7 @@ public final class LivaNsCommand extends Command {
+     private static final TextColor BORDO = TextColor.color(0x8A1C24);
+     private static final TextColor GRI = TextColor.color(0xA8A8A8);
+     private static final TextColor BEYAZ = TextColor.color(0xEEEEEE);
+-    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "jarguard", "yardim");
++    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "kalkan", "jarguard", "yardim");
+ 
+     public LivaNsCommand() {
+         super(COMMAND_LABEL);
+@@ -76,6 +76,7 @@ public final class LivaNsCommand extends Command {
+                 case "harita", "h" -> net.livanscore.LagHaritasi.goster(sender, args.length > 1 ? args[1] : null);
+                 case "otopilot", "op" -> otopilot(sender);
+                 case "pluginler", "p" -> pluginler(sender);
++                case "kalkan", "k" -> kalkan(sender, args.length > 1 ? args[1] : null);
+                 case "oyuncu", "o" -> oyuncu(sender, args.length > 1 ? args[1] : null);
+                 case "jarguard", "jg" -> jarguard(sender);
+                 default -> yardim(sender);
+@@ -267,6 +268,22 @@ public final class LivaNsCommand extends Command {
+             (System.nanoTime() - t0) / 1e6), GRI));
+     }
+ 
++    // ---------------------------------------------------------------- kalkan
++
++    private static void kalkan(final CommandSender s, final @Nullable String islem) {
++        if ("ac".equalsIgnoreCase(islem) || "aç".equalsIgnoreCase(islem)) net.livanscore.BotKalkani.elle(true);
++        else if ("kapat".equalsIgnoreCase(islem)) net.livanscore.BotKalkani.elle(false);
++        baslik(s, "Bot kalkanı");
++        s.sendMessage(satir("Durum", net.livanscore.BotKalkani.enabled ? "açık" : "kapalı (leaf-global.yml: misc.livans.bot-kalkani)"));
++        final boolean saldiri = net.livanscore.BotKalkani.saldiriModu();
++        s.sendMessage(satir("Saldırı modu", Component.text(saldiri
++            ? "AÇIK - yeni oyuncular giremiyor" + (net.livanscore.BotKalkani.kalanSaniye() > 0 ? " (" + net.livanscore.BotKalkani.kalanSaniye() + " sn)" : " (elle)")
++            : "kapalı", saldiri ? NamedTextColor.RED : NamedTextColor.GREEN)));
++        s.sendMessage(satir("Eşik", net.livanscore.BotKalkani.yeniOyuncuEsik + " yeni hesap / 10 sn"));
++        s.sendMessage(satir("Engellenen giriş (açılıştan beri)", String.valueOf(net.livanscore.BotKalkani.toplamEngellenen())));
++        s.sendMessage(Component.text(" Daha önce girmiş oyuncular her zaman girer. Elle: /lvn kalkan ac | kapat", GRI));
++    }
++
+     // ---------------------------------------------------------------- pluginler
+ 
+     private static void pluginler(final CommandSender s) {
+@@ -396,6 +413,7 @@ public final class LivaNsCommand extends Command {
+         yardimSatir(s, "harita [yarıçap]", "Yakındaki lag kaynaklarını parçacıkla göster");
+         yardimSatir(s, "oyuncu [ad]", "Ping listesi / oyuncu bilgisi");
+         yardimSatir(s, "otopilot", "Otomatik yük ayarının durumu");
++        yardimSatir(s, "kalkan [ac|kapat]", "Bot saldırı kalkanı");
+         yardimSatir(s, "pluginler", "Hangi plugin sunucuyu ne kadar yoruyor");
+         yardimSatir(s, "jarguard", "Plugin güvenlik taraması özeti");
+         s.sendMessage(Component.text(" Ayarları yenile: /leaf reload", GRI));
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+index 5bac7253..feb27eac 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+@@ -55,6 +55,16 @@ public class LivaNsAraclar extends ConfigModules {
+                     event listeners and scheduled tasks. Cost: two System.nanoTime() calls per call.
+                     TR: Hangi plugin'in tick'ten ne kadar pay aldigini olcer (/lvn pluginler).""",
+                 "LivaNsCore 插件耗时统计 (/livans pluginler)."));
++        net.livanscore.BotKalkani.enabled = config.getBoolean(getBasePath() + ".bot-kalkani.enabled", true,
++            config.pickStringRegionBased(
++                """
++                    LivaNsCore bot shield: if many never-seen accounts try to join within 10s, new accounts are refused for a while.
++                    Players who joined before are never affected. TR: Kisa surede cok sayida yeni hesap gelirse yeni girisler gecici durdurulur.""",
++                "LivaNsCore 机器人防护."));
++        net.livanscore.BotKalkani.yeniOyuncuEsik = Math.max(3, config.getInt(getBasePath() + ".bot-kalkani.yeni-oyuncu-esik", 8,
++            "New accounts per 10 seconds that trigger attack mode. TR: 10 sn'de kac yeni hesap saldiri sayilir."));
++        net.livanscore.BotKalkani.saldiriSuresiSn = Math.max(30, config.getInt(getBasePath() + ".bot-kalkani.saldiri-suresi-sn", 120,
++            "Attack mode duration (s). TR: Saldiri modu suresi (sn)."));
+         baslat();
+     }
+ 
+-- 
+2.43.0
+
