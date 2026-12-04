@@ -2,13 +2,15 @@ name: Motor (LivaNsCore 1.21.11)
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]   # v ile baslayan etiket: derleme + testler gecerse GitHub Release olusturulur
     paths: ["motor/**", ".github/workflows/motor.yml"]
   pull_request:
     paths: ["motor/**", ".github/workflows/motor.yml"]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # sadece etiketlerde Release olusturmak icin kullanilir
 
 jobs:
   derle-ve-test:
@@ -75,3 +77,23 @@ jobs:
             ${{ runner.temp }}/smoke/server.log
             ${{ runner.temp }}/uyum/server.log
           if-no-files-found: ignore
+      - name: GitHub Release (sadece v* etiketlerinde)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA=$(cut -d' ' -f1 motor/dist/livanscore-1.21.11.jar.sha256)
+          cat > notlar.md <<N
+          LivaNsCore for Minecraft **1.21.11** (Leaf-based). Java 21 or newer.
+
+          **Install:** replace your server jar with \`livanscore-1.21.11.jar\`. On Windows you can use \`baslat.bat\` (edit \`JAR=\` and \`RAM=\`).
+
+          SHA-256: \`$SHA\`
+
+          Notes:
+          - Console and command texts are Turkish for now; English is planned.
+          - Seamless restart (\`/lvn restart\`) is experimental.
+          - LivaNs-JarGuard (plugin scanner) is not included in this build.
+          N
+          gh release create "$GITHUB_REF_NAME" --title "LivaNsCore $GITHUB_REF_NAME" --notes-file notlar.md \
+            motor/dist/livanscore-1.21.11.jar motor/dist/livanscore-1.21.11.jar.sha256 motor/dist/baslat.bat
