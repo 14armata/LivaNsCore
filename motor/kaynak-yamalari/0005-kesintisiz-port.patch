@@ -1,0 +1,10 @@
+--- a/leaf-server/src/minecraft/java/net/minecraft/server/network/ServerConnectionListener.java
++++ b/leaf-server/src/minecraft/java/net/minecraft/server/network/ServerConnectionListener.java
+@@ -146,6 +146,7 @@
+                         .group(eventLoopGroupHolder.eventLoopGroup())
+                         .localAddress(address) // Paper - Unix domain socket support
+                         .option(ChannelOption.AUTO_READ, false) // CraftBukkit
++                        .option(ChannelOption.SO_REUSEADDR, net.livanscore.Kesintisiz.portPaylas() ? Boolean.TRUE : null) // LivaNsCore - kesintisiz yeniden baslatma: bekleyen oyuncularin baglantisi portu tutarken bind et
+                         .bind()
+                         .syncUninterruptibly()
+                 );

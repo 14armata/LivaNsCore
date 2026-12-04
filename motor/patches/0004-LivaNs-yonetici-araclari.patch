@@ -1,0 +1,488 @@
+From 00e3a45ee6b24198b31a167c39b40c636b1cf645 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 17:36:42 +0300
+Subject: [PATCH] LivaNs yonetici araclari: /livans komutu ve lag uyarisi
+
+/livans (kisa: /lvn, izin: livans.komut, varsayilan OP):
+- durum: TPS, tick suresi, bellek, acik kalma suresi, dunya basina chunk/varlik
+- lag: en kalabalik chunk'lar (varlik ve blok varligi/huni), tiklayinca isinlanma
+- oyuncu [ad]: ping listesi / oyuncu bilgisi (istemci, gorus mesafesi, konum)
+- jarguard: son acilis taramasinin ozeti (livans/jarguard-ozet.tsv)
+
+leaf-global.yml misc.livans:
+- lag-uyarisi (true), lag-uyarisi-mspt (50): tick suresi 20 sn esigi asarsa
+  konsola Turkce uyari (en fazla 5 dk'da bir).
+---
+ .../org/dreeam/leaf/command/LeafCommands.java |   3 +-
+ .../dreeam/leaf/command/LivaNsCommand.java    | 358 ++++++++++++++++++
+ .../config/modules/misc/LivaNsAraclar.java    |  77 ++++
+ 3 files changed, 437 insertions(+), 1 deletion(-)
+ create mode 100644 leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+ create mode 100644 leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/command/LeafCommands.java b/leaf-server/src/main/java/org/dreeam/leaf/command/LeafCommands.java
+index 12dbcce3..d5f7f025 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/command/LeafCommands.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/command/LeafCommands.java
+@@ -18,9 +18,10 @@ public final class LeafCommands {
+ 
+     static {
+         COMMANDS.put(LeafCommand.COMMAND_LABEL, new LeafCommand());
++        COMMANDS.put(LivaNsCommand.COMMAND_LABEL, new LivaNsCommand()); // LivaNs - /livans komutu
+     }
+ 
+     public static void registerCommands(final MinecraftServer server) {
+-        COMMANDS.forEach((s, command) -> server.server.getCommandMap().register(s, "Leaf", command));
++        COMMANDS.forEach((s, command) -> server.server.getCommandMap().register(s, command instanceof LivaNsCommand ? "LivaNs" : "Leaf", command)); // LivaNs
+     }
+ }
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+new file mode 100644
+index 00000000..65b4e2a9
+--- /dev/null
++++ b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+@@ -0,0 +1,358 @@
++package org.dreeam.leaf.command;
++
++import net.kyori.adventure.text.Component;
++import net.kyori.adventure.text.TextComponent;
++import net.kyori.adventure.text.event.ClickEvent;
++import net.kyori.adventure.text.event.HoverEvent;
++import net.kyori.adventure.text.format.NamedTextColor;
++import net.kyori.adventure.text.format.TextColor;
++import net.kyori.adventure.text.format.TextDecoration;
++import org.bukkit.Bukkit;
++import org.bukkit.Chunk;
++import org.bukkit.Location;
++import org.bukkit.Material;
++import org.bukkit.World;
++import org.bukkit.block.BlockState;
++import org.bukkit.command.Command;
++import org.bukkit.command.CommandSender;
++import org.bukkit.entity.Entity;
++import org.bukkit.entity.EntityType;
++import org.bukkit.entity.Player;
++import org.bukkit.permissions.Permission;
++import org.bukkit.permissions.PermissionDefault;
++import org.jspecify.annotations.Nullable;
++
++import java.lang.management.ManagementFactory;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.EnumMap;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * LivaNs - /livans komutu: sunucu yoneticileri icin Turkce kullanim kolayliklari.
++ * Sadece Bukkit/Paper API'si kullanir; plugin'lere dokunmaz.
++ */
++public final class LivaNsCommand extends Command {
++
++    public static final String COMMAND_LABEL = "livans";
++    public static final String PERM = "livans.komut";
++
++    private static final TextColor KIRMIZI = TextColor.color(0xE0303A);
++    private static final TextColor BORDO = TextColor.color(0x8A1C24);
++    private static final TextColor GRI = TextColor.color(0xA8A8A8);
++    private static final TextColor BEYAZ = TextColor.color(0xEEEEEE);
++    private static final List<String> ALT = List.of("durum", "lag", "oyuncu", "jarguard", "yardim");
++
++    public LivaNsCommand() {
++        super(COMMAND_LABEL);
++        this.description = "LivaNsCore yonetim komutlari";
++        this.usageMessage = "/livans [" + String.join(" | ", ALT) + "]";
++        this.setAliases(List.of("lvn"));
++        this.setPermission(PERM);
++        try {
++            Bukkit.getPluginManager().addPermission(new Permission(PERM, "LivaNsCore /livans komutu", PermissionDefault.OP));
++        } catch (IllegalArgumentException ignored) {
++            // zaten kayitli
++        }
++    }
++
++    @Override
++    public boolean execute(final CommandSender sender, final String label, final String[] args) {
++        if (!sender.hasPermission(PERM)) {
++            sender.sendMessage(Bukkit.permissionMessage());
++            return true;
++        }
++        final String alt = args.length == 0 ? "durum" : args[0].toLowerCase(Locale.ROOT);
++        try {
++            switch (alt) {
++                case "durum", "d" -> durum(sender);
++                case "lag", "l" -> lag(sender);
++                case "oyuncu", "o" -> oyuncu(sender, args.length > 1 ? args[1] : null);
++                case "jarguard", "jg" -> jarguard(sender);
++                default -> yardim(sender);
++            }
++        } catch (RuntimeException e) {
++            sender.sendMessage(Component.text("LivaNs: komut hatasi: " + e, KIRMIZI));
++        }
++        return true;
++    }
++
++    @Override
++    public List<String> tabComplete(final CommandSender sender, final String alias, final String[] args,
++                                    final @Nullable Location location) {
++        if (!sender.hasPermission(PERM)) return List.of();
++        if (args.length <= 1) {
++            final String bas = args.length == 0 ? "" : args[0].toLowerCase(Locale.ROOT);
++            return ALT.stream().filter(s -> s.startsWith(bas)).toList();
++        }
++        if (args.length == 2 && args[0].equalsIgnoreCase("oyuncu")) {
++            final String bas = args[1].toLowerCase(Locale.ROOT);
++            return Bukkit.getOnlinePlayers().stream().map(Player::getName)
++                .filter(n -> n.toLowerCase(Locale.ROOT).startsWith(bas)).toList();
++        }
++        return List.of();
++    }
++
++    // ---------------------------------------------------------------- ortak
++
++    private static void baslik(final CommandSender s, final String metin) {
++        s.sendMessage(Component.text("━━━━━ ", BORDO)
++            .append(Component.text("LivaNs ", KIRMIZI).decorate(TextDecoration.BOLD))
++            .append(Component.text(metin, BEYAZ))
++            .append(Component.text(" ━━━━━", BORDO)));
++    }
++
++    private static TextComponent satir(final String ad, final Component deger) {
++        return Component.text(" " + ad + ": ", GRI).append(deger);
++    }
++
++    private static TextComponent satir(final String ad, final String deger) {
++        return satir(ad, Component.text(deger, BEYAZ));
++    }
++
++    private static Component tps(final double t) {
++        final double v = Math.min(20.0, t);
++        final NamedTextColor c = v >= 19.5 ? NamedTextColor.GREEN : v >= 17 ? NamedTextColor.YELLOW : v >= 13 ? NamedTextColor.GOLD : NamedTextColor.RED;
++        return Component.text(String.format(Locale.ROOT, "%.1f", v), c);
++    }
++
++    private static Component mspt(final double ms) {
++        final NamedTextColor c = ms < 30 ? NamedTextColor.GREEN : ms < 45 ? NamedTextColor.YELLOW : ms < 50 ? NamedTextColor.GOLD : NamedTextColor.RED;
++        return Component.text(String.format(Locale.ROOT, "%.1f ms", ms), c);
++    }
++
++    private static Component ping(final int ms) {
++        final NamedTextColor c = ms < 60 ? NamedTextColor.GREEN : ms < 120 ? NamedTextColor.YELLOW : ms < 200 ? NamedTextColor.GOLD : NamedTextColor.RED;
++        return Component.text(ms + " ms", c);
++    }
++
++    private static String sure(long saniye) {
++        final long g = saniye / 86400; saniye %= 86400;
++        final long sa = saniye / 3600; saniye %= 3600;
++        final long dk = saniye / 60;
++        return (g > 0 ? g + " gün " : "") + (g > 0 || sa > 0 ? sa + " sa " : "") + dk + " dk";
++    }
++
++    /** Oyuncuya tiklayinca isinlanabilen konum metni. */
++    private static Component konum(final CommandSender s, final World w, final double x, final double y, final double z) {
++        final String yazi = w.getName() + " " + (int) Math.floor(x) + ", " + (int) Math.floor(y) + ", " + (int) Math.floor(z);
++        Component c = Component.text(yazi, KIRMIZI);
++        if (s instanceof Player) {
++            final String komut = String.format(Locale.ROOT, "/minecraft:execute in %s run tp @s %.1f %.1f %.1f",
++                w.getKey().asString(), x, y, z);
++            c = c.decorate(TextDecoration.UNDERLINED)
++                .clickEvent(ClickEvent.runCommand(komut))
++                .hoverEvent(HoverEvent.showText(Component.text("Tıkla: buraya ışınlan", GRI)));
++        }
++        return c;
++    }
++
++    // ---------------------------------------------------------------- durum
++
++    private static void durum(final CommandSender s) {
++        final double[] t = Bukkit.getTPS();
++        final Runtime rt = Runtime.getRuntime();
++        final long mb = 1024L * 1024L;
++        final long kullanilan = (rt.totalMemory() - rt.freeMemory()) / mb;
++        final long max = rt.maxMemory() / mb;
++        final long yuzde = max > 0 ? kullanilan * 100 / max : 0;
++
++        baslik(s, "Sunucu durumu");
++        s.sendMessage(satir("Motor", Bukkit.getName() + " " + Bukkit.getMinecraftVersion()));
++        s.sendMessage(satir("Açık kalma", sure(ManagementFactory.getRuntimeMXBean().getUptime() / 1000)));
++        s.sendMessage(satir("TPS (1dk/5dk/15dk)", tps(t[0]).append(Component.text(" / ", GRI)).append(tps(t[1]))
++            .append(Component.text(" / ", GRI)).append(tps(t[2]))));
++        s.sendMessage(satir("Tick süresi (ort.)", mspt(Bukkit.getAverageTickTime())));
++        s.sendMessage(satir("Bellek", Component.text(kullanilan + " / " + max + " MB (%" + yuzde + ")",
++            yuzde < 75 ? NamedTextColor.GREEN : yuzde < 90 ? NamedTextColor.YELLOW : NamedTextColor.RED)));
++        s.sendMessage(satir("Oyuncu", Bukkit.getOnlinePlayers().size() + " / " + Bukkit.getMaxPlayers()));
++        for (final World w : Bukkit.getWorlds()) {
++            s.sendMessage(Component.text("  ➤ ", BORDO).append(Component.text(w.getName(), KIRMIZI))
++                .append(Component.text("  chunk: " + w.getLoadedChunks().length
++                    + "  varlık: " + w.getEntities().size()
++                    + "  oyuncu: " + w.getPlayers().size(), GRI)));
++        }
++        s.sendMessage(Component.text(" Yavaşlık varsa: ", GRI).append(Component.text("/livans lag", KIRMIZI)
++            .clickEvent(ClickEvent.runCommand("/livans lag"))));
++    }
++
++    // ---------------------------------------------------------------- lag
++
++    private record Yer(World world, long anahtar) {}
++
++    private static final class Sayac {
++        int adet;
++        int huni;
++        double x, y, z;
++        final Map<EntityType, Integer> turler = new EnumMap<>(EntityType.class);
++    }
++
++    private static void lag(final CommandSender s) {
++        final long t0 = System.nanoTime();
++        final Map<Yer, Sayac> varlik = new HashMap<>();
++        final Map<Yer, Sayac> blok = new HashMap<>();
++        int toplamVarlik = 0, toplamBlok = 0;
++
++        for (final World w : Bukkit.getWorlds()) {
++            for (final Entity e : w.getEntities()) {
++                if (e instanceof Player) continue;
++                final Location l = e.getLocation();
++                final long k = (((long) (l.getBlockX() >> 4)) << 32) | ((l.getBlockZ() >> 4) & 0xFFFFFFFFL);
++                final Sayac c = varlik.computeIfAbsent(new Yer(w, k), y -> {
++                    final Sayac n = new Sayac();
++                    n.x = l.getX(); n.y = l.getY(); n.z = l.getZ();
++                    return n;
++                });
++                c.adet++;
++                c.turler.merge(e.getType(), 1, Integer::sum);
++                toplamVarlik++;
++            }
++            for (final Chunk ch : w.getLoadedChunks()) {
++                final BlockState[] tes = ch.getTileEntities(false);
++                if (tes.length == 0) continue;
++                final Sayac c = new Sayac();
++                c.adet = tes.length;
++                for (final BlockState b : tes) if (b.getType() == Material.HOPPER) c.huni++;
++                final BlockState ilk = tes[0];
++                c.x = ilk.getX() + 0.5; c.y = ilk.getY() + 1; c.z = ilk.getZ() + 0.5;
++                blok.put(new Yer(w, ch.getChunkKey()), c);
++                toplamBlok += tes.length;
++            }
++        }
++
++        baslik(s, "Lag kaynakları");
++        s.sendMessage(satir("Tick süresi (ort.)", mspt(Bukkit.getAverageTickTime())));
++        s.sendMessage(satir("Toplam", toplamVarlik + " varlık, " + toplamBlok + " blok varlığı (sandık, huni, fırın...)"));
++
++        s.sendMessage(Component.text(" En kalabalık chunk'lar (varlık):", BEYAZ));
++        varlik.entrySet().stream()
++            .sorted(Comparator.comparingInt((Map.Entry<Yer, Sayac> e) -> e.getValue().adet).reversed())
++            .limit(5)
++            .forEach(e -> {
++                final Sayac c = e.getValue();
++                final String turler = c.turler.entrySet().stream()
++                    .sorted(Map.Entry.<EntityType, Integer>comparingByValue().reversed())
++                    .limit(3)
++                    .map(x -> x.getValue() + " " + x.getKey().name().toLowerCase(Locale.ROOT))
++                    .reduce((a, b) -> a + ", " + b).orElse("");
++                s.sendMessage(Component.text("  " + c.adet + " ", NamedTextColor.GOLD)
++                    .append(konum(s, e.getKey().world(), c.x, c.y, c.z))
++                    .append(Component.text("  (" + turler + ")", GRI)));
++            });
++
++        s.sendMessage(Component.text(" En yoğun chunk'lar (blok varlığı):", BEYAZ));
++        blok.entrySet().stream()
++            .sorted(Comparator.comparingInt((Map.Entry<Yer, Sayac> e) -> e.getValue().adet).reversed())
++            .limit(5)
++            .forEach(e -> {
++                final Sayac c = e.getValue();
++                s.sendMessage(Component.text("  " + c.adet + " ", NamedTextColor.GOLD)
++                    .append(konum(s, e.getKey().world(), c.x, c.y, c.z))
++                    .append(Component.text(c.huni > 0 ? "  (" + c.huni + " huni)" : "", GRI)));
++            });
++
++        s.sendMessage(Component.text(String.format(Locale.ROOT, " Tarama %.1f ms sürdü. Ayrıntılı profil için: /spark profiler",
++            (System.nanoTime() - t0) / 1e6), GRI));
++    }
++
++    // ---------------------------------------------------------------- oyuncu
++
++    private static void oyuncu(final CommandSender s, final @Nullable String ad) {
++        if (ad == null) {
++            baslik(s, "Oyuncu pingleri");
++            final List<Player> list = new ArrayList<>(Bukkit.getOnlinePlayers());
++            if (list.isEmpty()) {
++                s.sendMessage(Component.text(" Çevrimiçi oyuncu yok.", GRI));
++                return;
++            }
++            list.sort(Comparator.comparingInt(Player::getPing).reversed());
++            for (final Player p : list.subList(0, Math.min(10, list.size()))) {
++                s.sendMessage(Component.text("  " + p.getName() + " ", BEYAZ).append(ping(p.getPing()))
++                    .clickEvent(ClickEvent.runCommand("/livans oyuncu " + p.getName())));
++            }
++            if (list.size() > 10) s.sendMessage(Component.text("  ... +" + (list.size() - 10) + " oyuncu", GRI));
++            final double ort = list.stream().mapToInt(Player::getPing).average().orElse(0);
++            s.sendMessage(satir("Ortalama ping", ping((int) Math.round(ort))));
++            return;
++        }
++        final Player p = Bukkit.getPlayerExact(ad);
++        if (p == null) {
++            s.sendMessage(Component.text("LivaNs: '" + ad + "' çevrimiçi değil.", KIRMIZI));
++            return;
++        }
++        final Location l = p.getLocation();
++        final String marka = p.getClientBrandName();
++        baslik(s, p.getName());
++        s.sendMessage(satir("Ping", ping(p.getPing())));
++        s.sendMessage(satir("İstemci", marka == null ? "bilinmiyor" : marka));
++        s.sendMessage(satir("Görüş mesafesi", p.getClientViewDistance() + " chunk"));
++        s.sendMessage(satir("Konum", konum(s, l.getWorld(), l.getX(), l.getY(), l.getZ())));
++        s.sendMessage(satir("Oyun modu", p.getGameMode().name().toLowerCase(Locale.ROOT)
++            + "   can: " + String.format(Locale.ROOT, "%.1f", p.getHealth())
++            + "   uçuş: " + (p.isFlying() ? "evet" : "hayır")));
++        s.sendMessage(satir("Adres", p.getAddress() == null ? "-" : p.getAddress().getAddress().getHostAddress()));
++    }
++
++    // ---------------------------------------------------------------- jarguard
++
++    private static void jarguard(final CommandSender s) {
++        final Path f = Path.of("livans", "jarguard-ozet.tsv");
++        baslik(s, "JarGuard son açılış taraması");
++        if (!Files.isRegularFile(f)) {
++            s.sendMessage(Component.text(" Tarama sonucu yok (JarGuard kapalı olabilir: livans/jarguard.conf).", GRI));
++            return;
++        }
++        final List<String> satirlar;
++        try {
++            satirlar = Files.readAllLines(f, StandardCharsets.UTF_8);
++        } catch (Exception e) {
++            s.sendMessage(Component.text(" Okunamadı: " + e, KIRMIZI));
++            return;
++        }
++        int resmi = 0, temiz = 0, uyari = 0, engel = 0;
++        final List<Component> onemli = new ArrayList<>();
++        for (final String satir : satirlar) {
++            if (satir.isBlank() || satir.startsWith("#")) continue;
++            final String[] p = satir.split("\t", -1);
++            if (p.length < 5) continue;
++            final String karar = p[2];
++            if (karar.startsWith("RESMİ")) { resmi++; continue; }
++            if (karar.startsWith("TEMİZ")) { temiz++; continue; }
++            final NamedTextColor c;
++            if (karar.startsWith("ENGEL")) { engel++; c = NamedTextColor.RED; } else { uyari++; c = NamedTextColor.GOLD; }
++            onemli.add(Component.text("  [" + karar + "] ", c).append(Component.text(p[1], BEYAZ))
++                .append(Component.text(" (" + p[0] + ")", GRI))
++                .hoverEvent(HoverEvent.showText(Component.text(p[4] + "\nsha: " + p[3], GRI))));
++        }
++        s.sendMessage(satir("Özet", Component.text(resmi + " resmi", NamedTextColor.GREEN)
++            .append(Component.text(", " + temiz + " temiz", NamedTextColor.GREEN))
++            .append(Component.text(", " + uyari + " uyarı", uyari > 0 ? NamedTextColor.GOLD : GRI))
++            .append(Component.text(", " + engel + " engel", engel > 0 ? NamedTextColor.RED : GRI))));
++        onemli.forEach(s::sendMessage);
++        s.sendMessage(Component.text(" Ayrıntı: livans/jarguard-rapor.txt", GRI));
++    }
++
++    // ---------------------------------------------------------------- yardim
++
++    private static void yardim(final CommandSender s) {
++        baslik(s, "Komutlar");
++        yardimSatir(s, "durum", "TPS, tick süresi, bellek, dünyalar");
++        yardimSatir(s, "lag", "En kalabalık chunk'lar (tıkla, ışınlan)");
++        yardimSatir(s, "oyuncu [ad]", "Ping listesi / oyuncu bilgisi");
++        yardimSatir(s, "jarguard", "Plugin güvenlik taraması özeti");
++        s.sendMessage(Component.text(" Ayarları yenile: /leaf reload", GRI));
++    }
++
++    private static void yardimSatir(final CommandSender s, final String alt, final String aciklama) {
++        final String komut = "/livans " + alt.split(" ")[0];
++        s.sendMessage(Component.text("  /livans " + alt, KIRMIZI)
++            .clickEvent(ClickEvent.suggestCommand(komut))
++            .append(Component.text(" - " + aciklama, GRI)));
++    }
++}
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+new file mode 100644
+index 00000000..777ab6ab
+--- /dev/null
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+@@ -0,0 +1,77 @@
++package org.dreeam.leaf.config.modules.misc;
++
++import org.dreeam.leaf.config.ConfigModules;
++import org.dreeam.leaf.config.EnumConfigCategory;
++
++import java.util.Locale;
++import java.util.concurrent.Executors;
++import java.util.concurrent.ScheduledExecutorService;
++import java.util.concurrent.TimeUnit;
++import java.util.logging.Logger;
++
++/**
++ * LivaNs - yonetici kolayliklari.
++ * leaf-global.yml: misc.livans
++ */
++public class LivaNsAraclar extends ConfigModules {
++
++    public String getBasePath() {
++        return EnumConfigCategory.MISC.getBaseKeyName() + ".livans";
++    }
++
++    /** Tick suresi uzun sure esigi asarsa konsola Turkce uyari yaz. */
++    public static boolean lagUyarisi = true;
++    /** Uyari esigi (ms). 50 ms = 20 TPS'in alt siniri. */
++    public static double lagUyarisiMspt = 50.0;
++
++    private static volatile ScheduledExecutorService izleyici;
++
++    @Override
++    public void onLoaded() {
++        lagUyarisi = config.getBoolean(getBasePath() + ".lag-uyarisi", lagUyarisi,
++            config.pickStringRegionBased(
++                """
++                    LivaNs: Warn in console when the average tick time stays above the threshold (checked every 10s).
++                    TR: Sunucu yavaslarsa konsola uyari yazar ve /livans lag komutunu onerir.""",
++                "LivaNs: 平均tick时间持续超过阈值时在控制台警告."));
++        lagUyarisiMspt = Math.max(20.0, Math.min(1000.0, config.getDouble(getBasePath() + ".lag-uyarisi-mspt", lagUyarisiMspt,
++            config.pickStringRegionBased(
++                "Threshold in ms (20-1000). TR: Esik (ms). 50 ms = 20 TPS.",
++                "阈值 (毫秒)."))));
++        if (lagUyarisi) baslat();
++    }
++
++    private static synchronized void baslat() {
++        if (izleyici != null) return;
++        final ScheduledExecutorService ex = Executors.newSingleThreadScheduledExecutor(r -> {
++            final Thread t = new Thread(r, "LivaNs Lag Izleyici");
++            t.setDaemon(true);
++            return t;
++        });
++        final long[] durum = new long[2]; // [0] ust uste asim sayisi, [1] son uyari zamani
++        ex.scheduleAtFixedRate(() -> {
++            try {
++                if (!lagUyarisi || org.bukkit.Bukkit.getServer() == null) return;
++                final net.minecraft.server.MinecraftServer ms = net.minecraft.server.MinecraftServer.getServer();
++                if (ms == null || !ms.isRunning() || ms.getTickCount() < 1200) return; // acilistan ilk ~1 dk sayma
++                final double ort = org.bukkit.Bukkit.getAverageTickTime();
++                if (ort < lagUyarisiMspt) {
++                    durum[0] = 0;
++                    return;
++                }
++                durum[0]++;
++                final long simdi = System.currentTimeMillis();
++                if (durum[0] >= 2 && simdi - durum[1] > 300_000L) { // 20 sn suren yavaslik, en fazla 5 dk'da bir
++                    durum[1] = simdi;
++                    final double tps = Math.min(20.0, org.bukkit.Bukkit.getTPS()[0]);
++                    Logger.getLogger("LivaNs").warning(String.format(Locale.ROOT,
++                        "Sunucu yavaşladı: tick süresi %.1f ms (eşik %.0f ms), TPS %.1f, %d oyuncu. Sebebini görmek için: /livans lag",
++                        ort, lagUyarisiMspt, tps, org.bukkit.Bukkit.getOnlinePlayers().size()));
++                }
++            } catch (Throwable ignored) {
++                // izleyici asla sunucuyu etkilememeli
++            }
++        }, 10, 10, TimeUnit.SECONDS);
++        izleyici = ex;
++    }
++}
+-- 
+2.43.0
+

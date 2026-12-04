@@ -1,0 +1,460 @@
+From ce0efdd156644fe7e73ac1c20e8cd3d4cabd0ba9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 09:32:53 +0300
+Subject: [PATCH] LivaNsCore: donma/cokme raporu, /livans neden, /livans rapor
+ (haftalik Discord)
+
+---
+ .../main/java/net/livanscore/BotKalkani.java  |   1 +
+ .../src/main/java/net/livanscore/Discord.java |   2 +-
+ .../src/main/java/net/livanscore/Donma.java   | 118 +++++++++++++
+ .../main/java/net/livanscore/Istatistik.java  | 166 ++++++++++++++++++
+ .../main/java/net/livanscore/SavasModu.java   |   1 +
+ .../dreeam/leaf/command/LivaNsCommand.java    |  43 ++++-
+ .../config/modules/misc/LivaNsAraclar.java    |   6 +
+ 7 files changed, 334 insertions(+), 3 deletions(-)
+ create mode 100644 leaf-server/src/main/java/net/livanscore/Donma.java
+ create mode 100644 leaf-server/src/main/java/net/livanscore/Istatistik.java
+
+diff --git a/leaf-server/src/main/java/net/livanscore/BotKalkani.java b/leaf-server/src/main/java/net/livanscore/BotKalkani.java
+index 7c3a8d9d..b7b5d44a 100644
+--- a/leaf-server/src/main/java/net/livanscore/BotKalkani.java
++++ b/leaf-server/src/main/java/net/livanscore/BotKalkani.java
+@@ -71,6 +71,7 @@ public final class BotKalkani {
+                 ENGELLENEN.set(0);
+                 Log.warning("Bot kalkanı: SALDIRI ALGILANDI (" + son10 + " yeni hesap / 10 sn). Yeni oyuncu girişleri "
+                     + saldiriSuresiSn + " sn durduruldu; daha önce girmiş oyuncular etkilenmez.");
++                Istatistik.bot();
+                 if (Discord.bot) Discord.gonder("🚨 Bot saldırısı algılandı", son10 + " yeni hesap / 10 sn. Yeni oyuncu girişleri "
+                     + saldiriSuresiSn + " sn durduruldu. Eski oyuncular etkilenmiyor.", Discord.KIRMIZI);
+                 izleyiciBaslat();
+diff --git a/leaf-server/src/main/java/net/livanscore/Discord.java b/leaf-server/src/main/java/net/livanscore/Discord.java
+index d86645ca..6b40d5d3 100644
+--- a/leaf-server/src/main/java/net/livanscore/Discord.java
++++ b/leaf-server/src/main/java/net/livanscore/Discord.java
+@@ -21,7 +21,7 @@ public final class Discord {
+ 
+     public static volatile String webhook = "";
+     public static volatile String sunucuAdi = "Sunucu";
+-    public static volatile boolean lag = true, bot = true, savas = true, otopilot = true, restart = true, jarguard = true, acilis = true, yedek = true;
++    public static volatile boolean lag = true, bot = true, savas = true, otopilot = true, restart = true, jarguard = true, acilis = true, yedek = true, donma = true, haftalik = true;
+ 
+     public static final int KIRMIZI = 0xE0303A, TURUNCU = 0xF39C12, YESIL = 0x2ECC71, GRI = 0x95A5A6, BORDO = 0x8A1C24;
+ 
+diff --git a/leaf-server/src/main/java/net/livanscore/Donma.java b/leaf-server/src/main/java/net/livanscore/Donma.java
+new file mode 100644
+index 00000000..4c4311a2
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/Donma.java
+@@ -0,0 +1,118 @@
++package net.livanscore;
++
++import org.bukkit.Bukkit;
++import org.bukkit.plugin.Plugin;
++
++import java.io.File;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.List;
++
++/**
++ * LivaNsCore donma ve cokme raporu.
++ * <ul>
++ * <li>Sunucu 15 sn'den uzun donarsa (tick ilerlemezse) ana thread'in o an hangi plugin'in hangi kodunda oldugunu
++ * Turkce olarak konsola ve Discord'a yazar (donma basina bir kez).</li>
++ * <li>Acilista, son kapanistan sonra yeni bir crash-report olustuysa ozetini Discord'a gonderir.</li>
++ * </ul>
++ */
++public final class Donma {
++
++    private Donma() {
++    }
++
++    public static volatile boolean enabled = true;
++
++    private static int sonTick = -1;
++    private static long degismediBas = 0;
++    private static boolean raporlandi = false;
++    private static boolean cokmeBakildi = false;
++
++    /** Izleyici thread'inden (ana thread'den degil!) 10 sn'de bir. */
++    public static void kontrol(final net.minecraft.server.MinecraftServer ms) {
++        if (!enabled) return;
++        if (!cokmeBakildi) {
++            cokmeBakildi = true;
++            sonCokme();
++        }
++        final int tick = ms.getTickCount();
++        final long simdi = System.currentTimeMillis();
++        if (tick != sonTick) {
++            if (raporlandi) Log.info("Donma bitti: sunucu yeniden tick atıyor.");
++            sonTick = tick;
++            degismediBas = simdi;
++            raporlandi = false;
++            return;
++        }
++        // bos sunucu 1.21.2+'da tick'i duraklatir (pause-when-empty); bu donma degil
++        if (raporlandi || simdi - degismediBas < 15_000L || Bukkit.getOnlinePlayers().isEmpty()) return;
++        raporlandi = true;
++        final Thread ana = ms.getRunningThread();
++        final StackTraceElement[] yigin = ana != null ? ana.getStackTrace() : new StackTraceElement[0];
++        final String[] sucl = sucluBul(yigin);
++        final String mesaj = "Sunucu " + ((simdi - degismediBas) / 1000) + " sn'dir donmuş durumda. "
++            + (sucl[0] != null ? "Ana thread şu an " + sucl[0] + " plugin'inin kodunda: " + sucl[1]
++            : "Ana thread şu an sunucu kodunda: " + sucl[1]);
++        Log.severe(mesaj);
++        if (Discord.donma) Discord.gonder("🧊 Sunucu dondu", mesaj, Discord.KIRMIZI);
++    }
++
++    /** [0] plugin adi (yoksa null), [1] ilgili kod satiri. */
++    static String[] sucluBul(final StackTraceElement[] yigin) {
++        final Plugin[] pluginler = Bukkit.getPluginManager().getPlugins();
++        for (final StackTraceElement e : yigin) {
++            final String sinif = e.getClassName();
++            Plugin en = null;
++            int enUzun = 0;
++            for (final Plugin p : pluginler) {
++                final String paket = p.getClass().getPackageName();
++                if (!paket.isEmpty() && sinif.startsWith(paket + ".") && paket.length() > enUzun) {
++                    en = p;
++                    enUzun = paket.length();
++                }
++            }
++            if (en != null) return new String[] {en.getName(), satir(e)};
++        }
++        return new String[] {null, yigin.length > 0 ? satir(yigin[0]) : "bilinmiyor"};
++    }
++
++    private static String satir(final StackTraceElement e) {
++        final String sinif = e.getClassName();
++        return sinif.substring(sinif.lastIndexOf('.') + 1) + "." + e.getMethodName() + (e.getLineNumber() > 0 ? ":" + e.getLineNumber() : "");
++    }
++
++    /** Son kapanistan sonra yeni crash raporu var mi? */
++    private static void sonCokme() {
++        try {
++            final File[] raporlar = new File("crash-reports").listFiles((d, n) -> n.endsWith(".txt"));
++            if (raporlar == null || raporlar.length == 0) return;
++            File yeni = raporlar[0];
++            for (final File f : raporlar) if (f.lastModified() > yeni.lastModified()) yeni = f;
++            final Path isaret = Path.of("livans", ".son-cokme");
++            final String onceki = Files.exists(isaret) ? Files.readString(isaret, StandardCharsets.UTF_8).trim() : "";
++            if (yeni.getName().equals(onceki)) return;
++            Files.writeString(isaret, yeni.getName(), StandardCharsets.UTF_8);
++            if (onceki.isEmpty() && System.currentTimeMillis() - yeni.lastModified() > 86_400_000L) return; // ilk kurulum: eski raporlari bildirme
++            final List<String> satirlar = Files.readAllLines(yeni.toPath(), StandardCharsets.UTF_8);
++            String aciklama = "?", hata = "?";
++            for (int i = 0; i < satirlar.size(); i++) {
++                final String s = satirlar.get(i);
++                if (s.startsWith("Description:")) aciklama = s.substring(12).trim();
++                if (hata.equals("?") && i > 0 && satirlar.get(i - 1).startsWith("Description:")) {
++                    for (int k = i; k < Math.min(satirlar.size(), i + 4); k++) {
++                        if (!satirlar.get(k).isBlank()) {
++                            hata = satirlar.get(k).trim();
++                            break;
++                        }
++                    }
++                }
++            }
++            final String mesaj = "Son çökme (" + yeni.getName() + "): " + aciklama + " — " + hata;
++            Log.warning(mesaj);
++            if (Discord.donma) Discord.gonder("💥 Sunucu çökmüştü", mesaj + "\nRapor: crash-reports/" + yeni.getName(), Discord.KIRMIZI);
++        } catch (Exception ignored) {
++            // rapor okunamadi
++        }
++    }
++}
+diff --git a/leaf-server/src/main/java/net/livanscore/Istatistik.java b/leaf-server/src/main/java/net/livanscore/Istatistik.java
+new file mode 100644
+index 00000000..e0c98c52
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/Istatistik.java
+@@ -0,0 +1,166 @@
++package net.livanscore;
++
++import net.kyori.adventure.text.Component;
++import net.kyori.adventure.text.format.NamedTextColor;
++import org.bukkit.Bukkit;
++import org.bukkit.command.CommandSender;
++
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.StandardOpenOption;
++import java.time.Instant;
++import java.time.ZoneId;
++import java.time.format.DateTimeFormatter;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++import java.util.concurrent.atomic.AtomicInteger;
++
++/**
++ * LivaNsCore istatistik ve haftalik rapor. Saatlik ozet livans/istatistik.tsv dosyasina yazilir
++ * (saat, ort. tick ms, en dusuk TPS, en cok oyuncu, savas sayisi, bot saldirisi). /lvn rapor son 7 gunu ozetler;
++ * Discord acik ise haftada bir otomatik gonderilir.
++ */
++public final class Istatistik {
++
++    private Istatistik() {
++    }
++
++    private static final Path DOSYA = Path.of("livans", "istatistik.tsv");
++    private static final Path HAFTALIK = Path.of("livans", ".haftalik-rapor");
++    private static final DateTimeFormatter GUN_SAAT = DateTimeFormatter.ofPattern("dd.MM HH:00").withZone(ZoneId.systemDefault());
++    private static final AtomicInteger SAVAS = new AtomicInteger();
++    private static final AtomicInteger BOT = new AtomicInteger();
++
++    // sadece izleyici thread'i
++    private static long saat = -1;
++    private static double toplamMs = 0;
++    private static int ornek = 0;
++    private static double enDusukTps = 20;
++    private static int enCokOyuncu = 0;
++    private static int sonTick = -1;
++
++    public static void savas() {
++        SAVAS.incrementAndGet();
++    }
++
++    public static void bot() {
++        BOT.incrementAndGet();
++    }
++
++    private record Saat(long saat, double ms, double tps, int oyuncu, int savas, int bot) {}
++
++    /** Izleyici thread'inden 10 sn'de bir. */
++    public static void kaydet(final int tick) {
++        final long simdi = System.currentTimeMillis();
++        final long buSaat = simdi / 3_600_000L;
++        if (saat < 0) saat = buSaat;
++        if (buSaat != saat) {
++            yaz();
++            saat = buSaat;
++        }
++        if (tick != sonTick && tick > 1200) { // bos sunucu duraklarken ve acilista sayma
++            sonTick = tick;
++            toplamMs += Bukkit.getAverageTickTime();
++            ornek++;
++            enDusukTps = Math.min(enDusukTps, Math.min(20.0, Bukkit.getTPS()[0]));
++        }
++        enCokOyuncu = Math.max(enCokOyuncu, Bukkit.getOnlinePlayers().size());
++        haftalikKontrol(simdi);
++    }
++
++    private static void yaz() {
++        try {
++            Files.createDirectories(DOSYA.getParent());
++            final String satir = String.format(Locale.ROOT, "%d\t%.2f\t%.2f\t%d\t%d\t%d%n", saat * 3600L,
++                ornek == 0 ? 0 : toplamMs / ornek, enDusukTps, enCokOyuncu, SAVAS.getAndSet(0), BOT.getAndSet(0));
++            Files.writeString(DOSYA, satir, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
++            final List<String> tum = Files.readAllLines(DOSYA, StandardCharsets.UTF_8);
++            if (tum.size() > 24 * 60) Files.write(DOSYA, tum.subList(tum.size() - 24 * 30, tum.size()), StandardCharsets.UTF_8);
++        } catch (Exception ignored) {
++            // istatistik yazilamadi
++        }
++        toplamMs = 0;
++        ornek = 0;
++        enDusukTps = 20;
++        enCokOyuncu = Bukkit.getOnlinePlayers().size();
++    }
++
++    private static List<Saat> son(final int gun) {
++        final List<Saat> l = new ArrayList<>();
++        final long sinir = System.currentTimeMillis() / 1000L - gun * 86_400L;
++        try {
++            if (Files.exists(DOSYA)) {
++                for (final String s : Files.readAllLines(DOSYA, StandardCharsets.UTF_8)) {
++                    final String[] p = s.split("\t");
++                    if (p.length < 6) continue;
++                    final long t = Long.parseLong(p[0]);
++                    if (t < sinir) continue;
++                    l.add(new Saat(t, Double.parseDouble(p[1]), Double.parseDouble(p[2]), Integer.parseInt(p[3]),
++                        Integer.parseInt(p[4]), Integer.parseInt(p[5])));
++                }
++            }
++        } catch (Exception ignored) {
++            // bozuk satir
++        }
++        return l;
++    }
++
++    /** Son 7 gunun ozeti, satir satir. */
++    public static List<String> rapor() {
++        final List<Saat> l = son(7);
++        final List<String> r = new ArrayList<>();
++        if (l.isEmpty()) {
++            r.add("Henüz yeterli veri yok (istatistik saatte bir kaydedilir).");
++            return r;
++        }
++        double ms = 0;
++        int savas = 0, bot = 0;
++        Saat enKalabalik = l.get(0), enKotu = l.get(0);
++        for (final Saat s : l) {
++            ms += s.ms();
++            savas += s.savas();
++            bot += s.bot();
++            if (s.oyuncu() > enKalabalik.oyuncu()) enKalabalik = s;
++            if (s.tps() < enKotu.tps()) enKotu = s;
++        }
++        r.add(String.format(Locale.ROOT, "Kapsam: son %d saat (%d gün)", l.size(), Math.max(1, l.size() / 24)));
++        r.add(String.format(Locale.ROOT, "Ortalama tick süresi: %.1f ms", ms / l.size()));
++        r.add("En kalabalık saat: " + enKalabalik.oyuncu() + " oyuncu (" + GUN_SAAT.format(Instant.ofEpochSecond(enKalabalik.saat())) + ")");
++        r.add(String.format(Locale.ROOT, "En kötü saat: TPS %.1f (%s)", enKotu.tps(), GUN_SAAT.format(Instant.ofEpochSecond(enKotu.saat()))));
++        r.add("Büyük savaş: " + savas + " · Bot saldırısı: " + bot);
++        final List<PluginMaliyet.Satir> p = PluginMaliyet.acik ? PluginMaliyet.rapor(3) : List.of();
++        if (!p.isEmpty()) {
++            final StringBuilder b = new StringBuilder("Şu an en çok yoran plugin'ler: ");
++            for (int i = 0; i < p.size(); i++) {
++                if (i > 0) b.append(", ");
++                b.append(p.get(i).plugin()).append(String.format(Locale.ROOT, " %.2f ms", p.get(i).msTick()));
++            }
++            r.add(b.toString());
++        }
++        return r;
++    }
++
++    public static void komut(final CommandSender s) {
++        s.sendMessage(Component.text("━━━━━ LivaNs Haftalık rapor ━━━━━", NamedTextColor.DARK_RED));
++        for (final String satir : rapor()) s.sendMessage(Component.text(" " + satir, NamedTextColor.GRAY));
++    }
++
++    private static void haftalikKontrol(final long simdi) {
++        if (!Discord.haftalik || !Discord.acik()) return;
++        try {
++            if (!Files.exists(HAFTALIK)) {
++                Files.createDirectories(HAFTALIK.getParent());
++                Files.writeString(HAFTALIK, String.valueOf(simdi), StandardCharsets.UTF_8);
++                return;
++            }
++            final long son = Long.parseLong(Files.readString(HAFTALIK, StandardCharsets.UTF_8).trim());
++            if (simdi - son < 7L * 86_400_000L) return;
++            Files.writeString(HAFTALIK, String.valueOf(simdi), StandardCharsets.UTF_8);
++            Discord.gonder("📊 Haftalık rapor", String.join("\n", rapor()), Discord.BORDO);
++        } catch (Exception ignored) {
++            // dosya okunamadi
++        }
++    }
++}
+diff --git a/leaf-server/src/main/java/net/livanscore/SavasModu.java b/leaf-server/src/main/java/net/livanscore/SavasModu.java
+index 1e2ab7f6..29fba00d 100644
+--- a/leaf-server/src/main/java/net/livanscore/SavasModu.java
++++ b/leaf-server/src/main/java/net/livanscore/SavasModu.java
+@@ -159,6 +159,7 @@ public final class SavasModu {
+             modAcik = true;
+             final Savas s = enBuyuk;
+             Otopilot.savasIstegi(2, "savaş modu");
++            Istatistik.savas();
+             Log.info(String.format(Locale.ROOT, "Savaş modu AÇIK: %d oyuncu savaşıyor (%s %d, %d, %d). Tick bütçesi savaşa ayrıldı.",
+                 s.oyuncu(), s.dunya().getName(), (int) s.x(), (int) s.y(), (int) s.z()));
+             final Component bildirim = Component.text("[LivaNs] ", NamedTextColor.DARK_RED)
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+index e87c93f6..2125958b 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+@@ -47,7 +47,7 @@ public final class LivaNsCommand extends Command {
+     private static final TextColor BORDO = TextColor.color(0x8A1C24);
+     private static final TextColor GRI = TextColor.color(0xA8A8A8);
+     private static final TextColor BEYAZ = TextColor.color(0xEEEEEE);
+-    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "kalkan", "savas", "restart", "yedek", "discord", "jarguard", "yardim");
++    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "kalkan", "savas", "restart", "yedek", "discord", "neden", "rapor", "jarguard", "yardim");
+ 
+     public LivaNsCommand() {
+         super(COMMAND_LABEL);
+@@ -81,6 +81,8 @@ public final class LivaNsCommand extends Command {
+                 case "savas", "savaş", "s" -> savas(sender);
+                 case "yedek", "y" -> net.livanscore.Yedek.komut(sender, args);
+                 case "discord" -> discord(sender);
++                case "neden", "n" -> neden(sender, args.length > 1 ? args[1] : null);
++                case "rapor", "r" -> net.livanscore.Istatistik.komut(sender);
+                 case "oyuncu", "o" -> oyuncu(sender, args.length > 1 ? args[1] : null);
+                 case "jarguard", "jg" -> jarguard(sender);
+                 default -> yardim(sender);
+@@ -99,7 +101,7 @@ public final class LivaNsCommand extends Command {
+             final String bas = args.length == 0 ? "" : args[0].toLowerCase(Locale.ROOT);
+             return ALT.stream().filter(s -> s.startsWith(bas)).toList();
+         }
+-        if (args.length == 2 && args[0].equalsIgnoreCase("oyuncu")) {
++        if (args.length == 2 && (args[0].equalsIgnoreCase("oyuncu") || args[0].equalsIgnoreCase("neden"))) {
+             final String bas = args[1].toLowerCase(Locale.ROOT);
+             return Bukkit.getOnlinePlayers().stream().map(Player::getName)
+                 .filter(n -> n.toLowerCase(Locale.ROOT).startsWith(bas)).toList();
+@@ -275,6 +277,41 @@ public final class LivaNsCommand extends Command {
+             (System.nanoTime() - t0) / 1e6), GRI));
+     }
+ 
++    // ---------------------------------------------------------------- neden
++
++    /** "Lag yiyorum" diyen oyuncunun sorunu nereden: baglanti mi, cevresi mi, sunucu mu? */
++    private static void neden(final CommandSender s, final @Nullable String ad) {
++        final Player p = ad == null ? (s instanceof Player kendi ? kendi : null) : Bukkit.getPlayerExact(ad);
++        if (p == null) {
++            s.sendMessage(Component.text("LivaNs: kullanım /lvn neden <oyuncu> (oyuncu çevrimiçi olmalı)", KIRMIZI));
++            return;
++        }
++        baslik(s, "Neden lag? " + p.getName());
++        final int ping = p.getPing();
++        final double ms = Bukkit.getAverageTickTime();
++        final double tps = Math.min(20.0, Bukkit.getTPS()[0]);
++        final Location l = p.getLocation();
++        final int cx = l.getBlockX() >> 4, cz = l.getBlockZ() >> 4;
++        int varlik = 0, blok = 0;
++        for (int dx = -2; dx <= 2; dx++) {
++            for (int dz = -2; dz <= 2; dz++) {
++                if (!l.getWorld().isChunkLoaded(cx + dx, cz + dz)) continue;
++                final Chunk ch = l.getWorld().getChunkAt(cx + dx, cz + dz);
++                varlik += ch.getEntities().length;
++                blok += ch.getTileEntities(false).length;
++            }
++        }
++        s.sendMessage(satir("Ping", ping(ping)));
++        s.sendMessage(satir("Sunucu", mspt(ms).append(Component.text("  TPS ", GRI)).append(tps(tps))));
++        s.sendMessage(satir("Çevresi (5x5 chunk)", varlik + " varlık, " + blok + " blok varlığı"));
++        final List<String> sonuc = new ArrayList<>();
++        if (ping >= 150) sonuc.add("Bağlantısı yavaş (" + ping + " ms): sorun oyuncunun interneti ya da uzaklığı. Sunucu tarafında yapılacak bir şey yok.");
++        if (ms >= 50) sonuc.add("Sunucunun kendisi yavaş (tick " + String.format(Locale.ROOT, "%.0f", ms) + " ms): herkes etkilenir. /lvn pluginler ve /lvn lag ile kaynağa bakın.");
++        if (varlik >= 300 || blok >= 400) sonuc.add("Çevresi çok yoğun: oyuncunun bilgisayarı bu kadar varlığı çizmekte zorlanıyor olabilir (FPS düşüşü). /lvn harita ile bakın.");
++        if (sonuc.isEmpty()) sonuc.add("Sunucu tarafında sorun görünmüyor. Büyük ihtimalle oyuncunun bilgisayarı (FPS) ya da anlık internet dalgalanması.");
++        for (final String x : sonuc) s.sendMessage(Component.text(" ➤ " + x, BEYAZ));
++    }
++
+     // ---------------------------------------------------------------- discord
+ 
+     private static void discord(final CommandSender s) {
+@@ -461,6 +498,8 @@ public final class LivaNsCommand extends Command {
+         yardimSatir(s, "savas", "Süren PvP çatışmaları ve savaş modu");
+         yardimSatir(s, "yedek [al]", "Dünya yedekleri / şimdi yedek al");
+         yardimSatir(s, "discord", "Discord bildirimlerini test et / nasıl açılır");
++        yardimSatir(s, "neden <oyuncu>", "Oyuncu neden lag yiyor? (bağlantı / sunucu / çevre)");
++        yardimSatir(s, "rapor", "Son 7 günün performans özeti");
+         yardimSatir(s, "pluginler", "Hangi plugin sunucuyu ne kadar yoruyor");
+         yardimSatir(s, "jarguard", "Plugin güvenlik taraması özeti");
+         s.sendMessage(Component.text(" Ayarları yenile: /leaf reload", GRI));
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+index 652d91d5..0b9c5d99 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+@@ -89,6 +89,10 @@ public class LivaNsAraclar extends ConfigModules {
+         net.livanscore.Discord.restart = config.getBoolean(d + ".olaylar.yeniden-baslatma", true);
+         net.livanscore.Discord.jarguard = config.getBoolean(d + ".olaylar.jarguard", true);
+         net.livanscore.Discord.yedek = config.getBoolean(d + ".olaylar.yedek", true);
++        net.livanscore.Discord.donma = config.getBoolean(d + ".olaylar.donma-cokme", true);
++        net.livanscore.Discord.haftalik = config.getBoolean(d + ".olaylar.haftalik-rapor", true);
++        net.livanscore.Donma.enabled = config.getBoolean(getBasePath() + ".donma-raporu", true,
++            "Report freezes (no tick for 15s) with the plugin code the main thread is stuck in. TR: Donma raporu.");
+         net.livanscore.XrayKalkani.zorla = config.getBoolean(getBasePath() + ".xray-kalkani", true,
+             config.pickStringRegionBased(
+                 """
+@@ -139,6 +143,8 @@ public class LivaNsAraclar extends ConfigModules {
+                 if (ms == null || !ms.isRunning()) return;
+                 net.livanscore.Discord.acilisKontrol(ms.getTickCount());
+                 net.livanscore.Yedek.zamanKontrol();
++                net.livanscore.Donma.kontrol(ms);
++                net.livanscore.Istatistik.kaydet(ms.getTickCount());
+                 if (ms.getTickCount() < 1200) return; // acilistan ilk ~1 dk sayma
+                 final double ort = org.bukkit.Bukkit.getAverageTickTime();
+                 net.livanscore.Otopilot.olc(ort);
+-- 
+2.43.0
+

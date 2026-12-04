@@ -1,0 +1,58 @@
+From 3edb044a1c78ea801d464c10d658641b010c2539 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 16:35:19 +0300
+Subject: LivaNs PvP ayarlari: gameplay.livans-pvp
+
+leaf-global.yml'e LivaNs PvP bolumu ekler:
+- instant-knockback-sync (varsayilan: true): knockback alan varligin konumu savrulma
+  suresince her tick gonderilir (MC-297196); kodu motor/kaynak-yamalari/0001.
+- knockback-sync-ticks (varsayilan: 4, 1-20)
+---
+ .../config/modules/gameplay/LivaNsPvP.java    | 35 +++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+ create mode 100644 leaf-server/src/main/java/org/dreeam/leaf/config/modules/gameplay/LivaNsPvP.java
+
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/gameplay/LivaNsPvP.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/gameplay/LivaNsPvP.java
+new file mode 100644
+index 0000000..7e06f75
+--- /dev/null
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/gameplay/LivaNsPvP.java
+@@ -0,0 +1,35 @@
++package org.dreeam.leaf.config.modules.gameplay;
++
++import org.dreeam.leaf.config.ConfigModules;
++import org.dreeam.leaf.config.EnumConfigCategory;
++
++/**
++ * LivaNs - PvP iyilestirmeleri.
++ * leaf-global.yml: gameplay.livans-pvp
++ */
++public class LivaNsPvP extends ConfigModules {
++
++    public String getBasePath() {
++        return EnumConfigCategory.GAMEPLAY.getBaseKeyName() + ".livans-pvp";
++    }
++
++    /** Knockback alan varligin konumunu savrulma suresince her tick gonder (MC-297196). */
++    public static boolean instantKnockbackSync = true;
++    /** Knockback'ten sonra kac tick boyunca konum her tick gonderilsin. */
++    public static int knockbackSyncTicks = 4;
++
++    @Override
++    public void onLoaded() {
++        instantKnockbackSync = config.getBoolean(getBasePath() + ".instant-knockback-sync", instantKnockbackSync,
++            config.pickStringRegionBased(
++                """
++                    LivaNs: Send the position of a knocked-back entity every tick for a few ticks (MC-297196),
++                    so attackers see knockback without the 1-3 tick tracker delay.
++                    TR: Vurulan oyuncu/mob'un savrulmasi, vuran tarafindan gecikmesiz gorulur.""",
++                "LivaNs: 被击退的实体在几个刻内每刻同步位置 (MC-297196)."));
++        knockbackSyncTicks = Math.max(1, Math.min(20, config.getInt(getBasePath() + ".knockback-sync-ticks", knockbackSyncTicks,
++            config.pickStringRegionBased(
++                "Ticks to keep per-tick position sync after knockback (1-20). TR: Knockback sonrasi kac tick (1-20).",
++                "击退后每刻同步位置的刻数 (1-20)."))));
++    }
++}
+-- 
+2.43.0
+

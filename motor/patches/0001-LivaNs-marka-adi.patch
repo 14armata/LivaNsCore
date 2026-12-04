@@ -1,0 +1,28 @@
+From 7ef56904a5f3f5d0b5f5407147c7442c040a4bc6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 13:22:52 +0300
+Subject: LivaNs marka adi
+
+Sunucu marka adini (version komutu, istemci F3 ekrani) LivaNsCore yapar.
+Brand-Id winds-studio:leaf olarak kalir; boylece Leaf/Paper/Purpur markasini
+kontrol eden plugin'ler ayni sekilde calisir.
+---
+ leaf-server/build.gradle.kts.patch | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/leaf-server/build.gradle.kts.patch b/leaf-server/build.gradle.kts.patch
+index 6397285..73bbcc7 100644
+--- a/leaf-server/build.gradle.kts.patch
++++ b/leaf-server/build.gradle.kts.patch
+@@ -198,7 +198,7 @@
+ -            "Brand-Name" to "Paper",
+ +            "Specification-Vendor" to "Winds Studio", // Leaf - Rebrand
+ +            "Brand-Id" to "winds-studio:leaf", // Leaf - Rebrand
+-+            "Brand-Name" to "Leaf", // Leaf - Rebrand
+++            "Brand-Name" to "LivaNsCore", // Leaf - Rebrand // LivaNs - marka
+              "Build-Number" to (build ?: ""),
+              "Build-Time" to buildTime.toString(),
+              "Git-Branch" to gitBranch,
+-- 
+2.43.0
+

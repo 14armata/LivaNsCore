@@ -1,0 +1,217 @@
+diff -ruN a/paper-api/src/main/java/net/livanscore/PluginMaliyet.java b/paper-api/src/main/java/net/livanscore/PluginMaliyet.java
+--- a/paper-api/src/main/java/net/livanscore/PluginMaliyet.java
++++ b/paper-api/src/main/java/net/livanscore/PluginMaliyet.java
+@@ -0,0 +1,156 @@
++package net.livanscore;
++
++import org.bukkit.Bukkit;
++import org.bukkit.plugin.Plugin;
++import org.jetbrains.annotations.ApiStatus;
++
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.List;
++import java.util.concurrent.ConcurrentHashMap;
++
++/**
++ * LivaNsCore canli plugin maliyet olcer (/lvn pluginler).
++ * <p>
++ * Ana thread'de plugin olay dinleyicilerinin (RegisteredListener) ve zamanlanmis gorevlerinin (CraftTask) harcadigi
++ * sureyi plugin basina toplar. Ic ice cagrilarda (bir plugin'in olayi baska plugin'i tetiklerse) sure sadece o an
++ * calisan plugin'e yazilir. Maliyet: cagri basina iki System.nanoTime(). Sadece ana thread olculur; asenkron isler
++ * tick'i yavaslatmaz. Plugin'ler icin API degildir.
++ */
++@ApiStatus.Internal
++public final class PluginMaliyet {
++
++    private PluginMaliyet() {
++    }
++
++    /** leaf-global.yml: misc.livans.plugin-olcum */
++    public static volatile boolean acik = true;
++
++    private static final int MAKS_PLUGIN = 1024;
++    private static final int MAKS_DERINLIK = 64;
++    private static final ConcurrentHashMap<String, Integer> IDLER = new ConcurrentHashMap<>();
++    private static final String[] ADLAR = new String[MAKS_PLUGIN];
++    private static volatile int sayi = 0;
++
++    // ana thread yazar; izleyici thread'i 10 sn'de bir okur (64-bit long okuma/yazma atomik)
++    private static final long[] SURE = new long[MAKS_PLUGIN];
++    private static final long[] CAGRI = new long[MAKS_PLUGIN];
++    private static final int[] YIGIN = new int[MAKS_DERINLIK];
++    private static int derinlik = 0;
++    private static long dilimBasi = 0;
++    private static volatile Thread ana;
++
++    /** Plugin'e kucuk bir numara verir (yoksa olusturur). Sinir asilirsa -1. */
++    public static int id(final Plugin plugin) {
++        if (plugin == null) return -1;
++        final String ad = plugin.getName();
++        final Integer var = IDLER.get(ad);
++        if (var != null) return var;
++        synchronized (IDLER) {
++            final Integer tekrar = IDLER.get(ad);
++            if (tekrar != null) return tekrar;
++            if (sayi >= MAKS_PLUGIN) return -1;
++            final int yeni = sayi;
++            ADLAR[yeni] = ad;
++            IDLER.put(ad, yeni);
++            sayi = yeni + 1;
++            return yeni;
++        }
++    }
++
++    private static boolean anaThread() {
++        final Thread t = Thread.currentThread();
++        final Thread a = ana;
++        if (a != null) return t == a;
++        if (Bukkit.getServer() != null && Bukkit.isPrimaryThread()) {
++            ana = t;
++            return true;
++        }
++        return false;
++    }
++
++    /** Olcum baslat. Donen deger bitir()'e verilir; olculmuyorsa -1. */
++    public static long basla(final int id) {
++        if (id < 0 || !acik || !anaThread()) return -1L;
++        final long simdi = System.nanoTime();
++        if (derinlik > 0 && derinlik <= MAKS_DERINLIK) SURE[YIGIN[derinlik - 1]] += simdi - dilimBasi;
++        if (derinlik < MAKS_DERINLIK) YIGIN[derinlik] = id;
++        derinlik++;
++        dilimBasi = simdi;
++        CAGRI[id]++;
++        return simdi;
++    }
++
++    public static void bitir(final long jeton) {
++        if (jeton < 0) return;
++        final long simdi = System.nanoTime();
++        derinlik--;
++        if (derinlik < 0) { // olmamali; guvenli tarafta kal
++            derinlik = 0;
++            return;
++        }
++        if (derinlik < MAKS_DERINLIK) SURE[YIGIN[derinlik]] += simdi - dilimBasi;
++        dilimBasi = simdi;
++    }
++
++    // ------------------------------------------------------------------ 10 sn'lik pencereler (son ~60 sn)
++
++    private record Pencere(long zaman, int tick, long[] sure, long[] cagri) {}
++
++    private static final int PENCERE = 7;
++    private static final Pencere[] HALKA = new Pencere[PENCERE];
++    private static int halkaIndis = 0;
++
++    /** Izleyici thread'inden 10 sn'de bir cagrilir. */
++    public static synchronized void pencereKaydet() {
++        if (Bukkit.getServer() == null) return;
++        final int n = sayi;
++        final long[] s = new long[n];
++        final long[] c = new long[n];
++        System.arraycopy(SURE, 0, s, 0, n);
++        System.arraycopy(CAGRI, 0, c, 0, n);
++        HALKA[halkaIndis] = new Pencere(System.nanoTime(), Bukkit.getCurrentTick(), s, c);
++        halkaIndis = (halkaIndis + 1) % PENCERE;
++    }
++
++    /** Rapor satiri: plugin adi, tick basina ms, ana thread zamaninin yuzdesi, saniyede cagri. */
++    public record Satir(String plugin, double msTick, double yuzde, double cagriSaniye) {}
++
++    /** Son ~60 sn (ya da acilistan beri) en pahali plugin'ler. Ana thread'den cagrilmali. */
++    public static synchronized List<Satir> rapor(final int limit) {
++        final int n = sayi;
++        // en eski pencere
++        Pencere eski = null;
++        for (int i = 0; i < PENCERE; i++) {
++            final Pencere p = HALKA[(halkaIndis + i) % PENCERE];
++            if (p != null) {
++                eski = p;
++                break;
++            }
++        }
++        final long simdi = System.nanoTime();
++        final int tickSimdi = Bukkit.getCurrentTick();
++        final double saniye = eski == null ? Math.max(1.0, tickSimdi / 20.0) : Math.max(1e-3, (simdi - eski.zaman()) / 1e9);
++        final int tickler = Math.max(1, eski == null ? tickSimdi : tickSimdi - eski.tick());
++        final List<Satir> liste = new ArrayList<>();
++        for (int i = 0; i < n; i++) {
++            final long s0 = eski != null && i < eski.sure().length ? eski.sure()[i] : 0L;
++            final long c0 = eski != null && i < eski.cagri().length ? eski.cagri()[i] : 0L;
++            final long ds = SURE[i] - s0;
++            final long dc = CAGRI[i] - c0;
++            if (ds <= 0 && dc <= 0) continue;
++            liste.add(new Satir(ADLAR[i], ds / 1e6 / tickler, ds / 1e7 / saniye, dc / saniye));
++        }
++        liste.sort(Comparator.comparingDouble(Satir::msTick).reversed());
++        return liste.size() > limit ? liste.subList(0, limit) : liste;
++    }
++
++    /** Raporun kapsadigi sure (saniye). */
++    public static synchronized double raporSuresi() {
++        for (int i = 0; i < PENCERE; i++) {
++            final Pencere p = HALKA[(halkaIndis + i) % PENCERE];
++            if (p != null) return (System.nanoTime() - p.zaman()) / 1e9;
++        }
++        return Bukkit.getCurrentTick() / 20.0;
++    }
++}
+diff -ruN a/paper-api/src/main/java/org/bukkit/plugin/RegisteredListener.java b/paper-api/src/main/java/org/bukkit/plugin/RegisteredListener.java
+--- a/paper-api/src/main/java/org/bukkit/plugin/RegisteredListener.java
++++ b/paper-api/src/main/java/org/bukkit/plugin/RegisteredListener.java
+@@ -17,6 +17,7 @@
+     private final Plugin plugin;
+     private final EventExecutor executor;
+     private final boolean ignoreCancelled;
++    private final int livansId; // LivaNsCore - plugin maliyet olcer
+ 
+     public RegisteredListener(@NotNull final Listener listener, @NotNull final EventExecutor executor, @NotNull final EventPriority priority, @NotNull final Plugin plugin, final boolean ignoreCancelled) {
+         this.listener = listener;
+@@ -24,6 +25,7 @@
+         this.plugin = plugin;
+         this.executor = executor;
+         this.ignoreCancelled = ignoreCancelled;
++        this.livansId = net.livanscore.PluginMaliyet.id(plugin); // LivaNsCore - plugin maliyet olcer
+     }
+ 
+     /**
+@@ -68,7 +70,12 @@
+                 return;
+             }
+         }
+-        executor.execute(listener, event);
++        final long livansJeton = net.livanscore.PluginMaliyet.basla(this.livansId); // LivaNsCore - plugin maliyet olcer
++        try {
++            executor.execute(listener, event);
++        } finally {
++            net.livanscore.PluginMaliyet.bitir(livansJeton); // LivaNsCore
++        }
+     }
+ 
+     /**
+diff -ruN a/paper-server/src/main/java/org/bukkit/craftbukkit/scheduler/CraftTask.java b/paper-server/src/main/java/org/bukkit/craftbukkit/scheduler/CraftTask.java
+--- a/paper-server/src/main/java/org/bukkit/craftbukkit/scheduler/CraftTask.java
++++ b/paper-server/src/main/java/org/bukkit/craftbukkit/scheduler/CraftTask.java
+@@ -74,12 +74,20 @@
+ 
+     @Override
+     public void run() {
++        // LivaNsCore start - plugin maliyet olcer
++        int livansId = this.livansId;
++        if (livansId == -2) this.livansId = livansId = net.livanscore.PluginMaliyet.id(this.getOwner());
++        final long livansJeton = net.livanscore.PluginMaliyet.basla(livansId);
++        try {
++        // LivaNsCore end
+         if (this.rTask != null) {
+             this.rTask.run();
+         } else {
+             this.cTask.accept(this);
+         }
++        } finally { net.livanscore.PluginMaliyet.bitir(livansJeton); } // LivaNsCore
+     }
++    private int livansId = -2; // LivaNsCore - plugin maliyet olcer (-2: henuz bakilmadi)
+ 
+     long getCreatedAt() {
+         return this.createdAt;

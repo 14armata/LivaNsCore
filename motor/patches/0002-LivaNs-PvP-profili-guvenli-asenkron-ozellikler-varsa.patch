@@ -1,0 +1,63 @@
+From df909f06a2572313be6c68bbb852b35686e81b59 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 16:14:28 +0300
+Subject: LivaNs PvP profili: guvenli asenkron ozellikler varsayilan
+ acik
+
+Yogun PvP'de ana thread yukunu azaltmak icin Leaf'in plugin uyumlulugunu etkilemeyen
+asenkron ozellikleri yeni kurulumlarda varsayilan olarak acik gelir:
+- async-chunk-send: chunk paketleri ana thread disinda hazirlanip gonderilir
+- async-playerdata-save: olum/yeniden dogma/cikista oyuncu verisi kaydi ana thread'i beklemez
+- async-pathfinding: mob yol bulma ana thread disinda
+
+Kapali kalanlar (uyumluluk): async-entity-tracker (deneysel, NPC plugin'leri),
+OptimizeNonFlushPacketSending (ProtocolLib ile uyumsuz), entity-motion paket filtresi (knockback hissi).
+Hepsi config/leaf-global.yml'den degistirilebilir. Var olan config dosyalarindaki degerler korunur.
+---
+ .../org/dreeam/leaf/config/modules/async/AsyncChunkSend.java    | 2 +-
+ .../org/dreeam/leaf/config/modules/async/AsyncPathfinding.java  | 2 +-
+ .../dreeam/leaf/config/modules/async/AsyncPlayerDataSave.java   | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncChunkSend.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncChunkSend.java
+index 5313cb6..ac26cbd 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncChunkSend.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncChunkSend.java
+@@ -9,7 +9,7 @@ public class AsyncChunkSend extends ConfigModules {
+         return EnumConfigCategory.ASYNC.getBaseKeyName() + ".async-chunk-send";
+     }
+ 
+-    public static boolean enabled = false;
++    public static boolean enabled = true; // LivaNs - PvP profili: varsayilan acik
+     private static boolean asyncChunkSendInitialized;
+ 
+     @Override
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncPathfinding.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncPathfinding.java
+index 6a3e4b9..5c9ba14 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncPathfinding.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncPathfinding.java
+@@ -11,7 +11,7 @@ public class AsyncPathfinding extends ConfigModules {
+         return EnumConfigCategory.ASYNC.getBaseKeyName() + ".async-pathfinding";
+     }
+ 
+-    public static boolean enabled = false;
++    public static boolean enabled = true; // LivaNs - PvP profili: varsayilan acik
+     public static int asyncPathfindingMaxThreads = 0;
+     public static int asyncPathfindingKeepalive = 60;
+     public static int asyncPathfindingQueueSize = 0;
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncPlayerDataSave.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncPlayerDataSave.java
+index c87908e..3fc2fdd 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncPlayerDataSave.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/async/AsyncPlayerDataSave.java
+@@ -9,7 +9,7 @@ public class AsyncPlayerDataSave extends ConfigModules {
+         return EnumConfigCategory.ASYNC.getBaseKeyName() + ".async-playerdata-save";
+     }
+ 
+-    public static boolean enabled = false;
++    public static boolean enabled = true; // LivaNs - PvP profili: varsayilan acik
+ 
+     @Override
+     public void onLoaded() {
+-- 
+2.43.0
+

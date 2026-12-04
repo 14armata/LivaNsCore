@@ -1,0 +1,34 @@
+--- a/leaf-server/src/minecraft/java/net/minecraft/server/level/ServerEntity.java
++++ b/leaf-server/src/minecraft/java/net/minecraft/server/level/ServerEntity.java
+@@ -70,6 +70,7 @@
+     private boolean wasOnGround;
+     public @Nullable List<SynchedEntityData.DataValue<?>> trackedDataValues; // Leaf - Multithreaded tracker - private -> public
+     private final Set<net.minecraft.server.network.ServerPlayerConnection> trackedPlayers; // Paper
++    private int livans$knockbackSyncTicks; // LivaNs - aninda knockback senkronu
+ 
+     public ServerEntity(ServerLevel level, Entity entity, int updateInterval, boolean trackDelta, ServerEntity.Synchronizer synchronizer, final Set<net.minecraft.server.network.ServerPlayerConnection> trackedPlayers) { // Paper
+         this.trackedPlayers = trackedPlayers; // Paper
+@@ -137,7 +138,14 @@
+             this.sendDirtyEntityData(); // Leaf - Multithreaded tracker - diff on change
+         }
+ 
+-        if (this.forceStateResync || this.tickCount % this.updateInterval == 0 || this.entity.needsSync || this.entity.getEntityData().isDirty()) { // Paper - fix desync when a player is added to the tracker // Leaf - Multithreaded tracker - diff on change
++        // LivaNs start - aninda knockback senkronu (MC-297196): knockback alan varligin konumu, savrulma suresince
++        // takip araligini (oyuncu 2, mob 3 tick) beklemeden her tick gonderilir; vuran oyuncu savrulmayi gecikmesiz gorur.
++        if (this.entity.hurtMarked && org.dreeam.leaf.config.modules.gameplay.LivaNsPvP.instantKnockbackSync) {
++            this.livans$knockbackSyncTicks = org.dreeam.leaf.config.modules.gameplay.LivaNsPvP.knockbackSyncTicks;
++        }
++        final boolean livans$kbSync = this.livans$knockbackSyncTicks > 0;
++        // LivaNs end - aninda knockback senkronu
++        if (this.forceStateResync || this.tickCount % this.updateInterval == 0 || this.entity.needsSync || this.entity.getEntityData().isDirty() || livans$kbSync) { // Paper - fix desync when a player is added to the tracker // Leaf - Multithreaded tracker - diff on change // LivaNs - aninda knockback senkronu
+             byte b = Mth.packDegrees(this.entity.getYRot());
+             byte b1 = Mth.packDegrees(this.entity.getXRot());
+             boolean flag = Math.abs(b - this.lastSentYRot) >= 1 || Math.abs(b1 - this.lastSentXRot) >= 1; // Leaf - Multithreaded tracker - diff on change
+@@ -261,6 +269,7 @@
+         }
+ 
+         this.tickCount++; // Leaf - Multithreaded tracker - diff on change
++        if (this.livans$knockbackSyncTicks > 0) this.livans$knockbackSyncTicks--; // LivaNs - aninda knockback senkronu
+         if (this.entity.hurtMarked) {
+             // CraftBukkit start - Create PlayerVelocity event
+             boolean cancelled = false;

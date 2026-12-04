@@ -1,0 +1,587 @@
+From 2adbc7272d6ae54df1ef37a6226140a341d8316e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 09:30:16 +0300
+Subject: [PATCH] LivaNsCore: Discord bildirimleri (webhook, plugin'siz) ve
+ otomatik dunya yedegi
+
+- misc.livans.discord.webhook-url: acilis/kapanis, lag, bot saldirisi, buyuk savas, oto-pilot,
+  yeniden baslatma, JarGuard supheli plugin, yedek. /livans discord (test + kurulum).
+- misc.livans.yedek: her 6 saatte bir zip (save-off, save-all flush, arka planda sikistirma, save-on),
+  son 5 yedek. /livans yedek [al].
+---
+ .../main/java/net/livanscore/BotKalkani.java  |   7 +-
+ .../src/main/java/net/livanscore/Discord.java | 148 ++++++++++++
+ .../main/java/net/livanscore/Kesintisiz.java  |   2 +
+ .../main/java/net/livanscore/Otopilot.java    |   2 +
+ .../main/java/net/livanscore/SavasModu.java   |   2 +
+ .../src/main/java/net/livanscore/Yedek.java   | 215 ++++++++++++++++++
+ .../dreeam/leaf/command/LivaNsCommand.java    |  21 +-
+ .../config/modules/misc/LivaNsAraclar.java    |  35 ++-
+ 8 files changed, 428 insertions(+), 4 deletions(-)
+ create mode 100644 leaf-server/src/main/java/net/livanscore/Discord.java
+ create mode 100644 leaf-server/src/main/java/net/livanscore/Yedek.java
+
+diff --git a/leaf-server/src/main/java/net/livanscore/BotKalkani.java b/leaf-server/src/main/java/net/livanscore/BotKalkani.java
+index f0ba4af6..7c3a8d9d 100644
+--- a/leaf-server/src/main/java/net/livanscore/BotKalkani.java
++++ b/leaf-server/src/main/java/net/livanscore/BotKalkani.java
+@@ -71,6 +71,8 @@ public final class BotKalkani {
+                 ENGELLENEN.set(0);
+                 Log.warning("Bot kalkanı: SALDIRI ALGILANDI (" + son10 + " yeni hesap / 10 sn). Yeni oyuncu girişleri "
+                     + saldiriSuresiSn + " sn durduruldu; daha önce girmiş oyuncular etkilenmez.");
++                if (Discord.bot) Discord.gonder("🚨 Bot saldırısı algılandı", son10 + " yeni hesap / 10 sn. Yeni oyuncu girişleri "
++                    + saldiriSuresiSn + " sn durduruldu. Eski oyuncular etkilenmiyor.", Discord.KIRMIZI);
+                 izleyiciBaslat();
+             }
+         }
+@@ -96,7 +98,10 @@ public final class BotKalkani {
+         final Thread t = new Thread(() -> {
+             try {
+                 while (System.currentTimeMillis() < SALDIRI_BITIS.get()) Thread.sleep(1000);
+-                if (!elle) Log.info("Bot kalkanı: saldırı modu sona erdi. Bu saldırıda " + ENGELLENEN.get() + " giriş engellendi.");
++                if (!elle) {
++                    Log.info("Bot kalkanı: saldırı modu sona erdi. Bu saldırıda " + ENGELLENEN.get() + " giriş engellendi.");
++                    if (Discord.bot) Discord.gonder("✅ Bot saldırısı sona erdi", ENGELLENEN.get() + " giriş engellendi.", Discord.YESIL);
++                }
+             } catch (InterruptedException ignored) {
+                 // kapanis
+             }
+diff --git a/leaf-server/src/main/java/net/livanscore/Discord.java b/leaf-server/src/main/java/net/livanscore/Discord.java
+new file mode 100644
+index 00000000..d86645ca
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/Discord.java
+@@ -0,0 +1,148 @@
++package net.livanscore;
++
++import java.net.URI;
++import java.net.http.HttpClient;
++import java.net.http.HttpRequest;
++import java.net.http.HttpResponse;
++import java.time.Duration;
++import java.time.Instant;
++import java.util.concurrent.LinkedBlockingQueue;
++import java.util.concurrent.TimeUnit;
++
++/**
++ * LivaNsCore Discord bildirimleri. Plugin ya da bot gerekmez: Discord kanalinin "Webhook" adresi
++ * leaf-global.yml misc.livans.discord.webhook-url ayarina yazilir. Bos ise kapali.
++ * Mesajlar sirayla, ayri bir thread'den gonderilir; sunucuyu asla bekletmez.
++ */
++public final class Discord {
++
++    private Discord() {
++    }
++
++    public static volatile String webhook = "";
++    public static volatile String sunucuAdi = "Sunucu";
++    public static volatile boolean lag = true, bot = true, savas = true, otopilot = true, restart = true, jarguard = true, acilis = true, yedek = true;
++
++    public static final int KIRMIZI = 0xE0303A, TURUNCU = 0xF39C12, YESIL = 0x2ECC71, GRI = 0x95A5A6, BORDO = 0x8A1C24;
++
++    private record Mesaj(String baslik, String aciklama, int renk) {}
++
++    private static final LinkedBlockingQueue<Mesaj> KUYRUK = new LinkedBlockingQueue<>(200);
++    private static volatile HttpClient istemci;
++    private static volatile Thread gonderici;
++
++    public static boolean acik() {
++        final String w = webhook;
++        return w != null && (w.startsWith("https://discord.com/api/webhooks/") || w.startsWith("https://discordapp.com/api/webhooks/")
++            || w.startsWith("https://ptb.discord.com/api/webhooks/") || w.startsWith("https://canary.discord.com/api/webhooks/"));
++    }
++
++    /** Kuyruga ekler (dolu ise sessizce atlar). */
++    public static void gonder(final String baslik, final String aciklama, final int renk) {
++        if (!acik()) return;
++        baslat();
++        KUYRUK.offer(new Mesaj(baslik, aciklama, renk));
++    }
++
++    /** Kapanista: kuyrugu beklemeden hemen, en fazla 3 sn icinde gonderir. */
++    public static void hemenGonder(final String baslik, final String aciklama, final int renk) {
++        if (!acik()) return;
++        try {
++            yolla(new Mesaj(baslik, aciklama, renk), Duration.ofSeconds(3));
++        } catch (Exception ignored) {
++            // kapanista hata onemsiz
++        }
++    }
++
++    private static synchronized void baslat() {
++        if (gonderici != null) return;
++        final Thread t = new Thread(() -> {
++            while (true) {
++                try {
++                    final Mesaj m = KUYRUK.poll(60, TimeUnit.SECONDS);
++                    if (m == null) continue;
++                    final int kod = yolla(m, Duration.ofSeconds(10));
++                    if (kod == 429) Thread.sleep(3000); // Discord hiz siniri
++                    else Thread.sleep(400);
++                } catch (InterruptedException e) {
++                    return;
++                } catch (Exception e) {
++                    // ag hatasi: bu mesaji birak, devam et
++                }
++            }
++        }, "LivaNs Discord");
++        t.setDaemon(true);
++        gonderici = t;
++        t.start();
++    }
++
++    private static int yolla(final Mesaj m, final Duration zaman) throws Exception {
++        HttpClient c = istemci;
++        if (c == null) {
++            c = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
++            istemci = c;
++        }
++        final String govde = "{\"username\":\"LivaNsCore\",\"embeds\":[{\"title\":" + json(m.baslik())
++            + ",\"description\":" + json(m.aciklama()) + ",\"color\":" + m.renk()
++            + ",\"footer\":{\"text\":" + json(sunucuAdi + " · LivaNsCore") + "},\"timestamp\":" + json(Instant.now().toString()) + "}]}";
++        final HttpRequest r = HttpRequest.newBuilder(URI.create(webhook)).timeout(zaman)
++            .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(govde)).build();
++        return c.send(r, HttpResponse.BodyHandlers.discarding()).statusCode();
++    }
++
++    // ------------------------------------------------------------------ acilis / kapanis
++
++    private static volatile boolean acildi = false;
++
++    /** Izleyici thread'inden 10 sn'de bir: sunucu hazir olunca bir kez "acildi" + JarGuard ozeti gonderir. */
++    public static void acilisKontrol(final int tick) {
++        if (acildi || tick < 40) return;
++        acildi = true;
++        if (!acik()) return;
++        if (acilis) {
++            gonder("🟢 Sunucu açıldı", org.bukkit.Bukkit.getName() + " " + org.bukkit.Bukkit.getMinecraftVersion()
++                + " · " + org.bukkit.Bukkit.getPluginManager().getPlugins().length + " plugin", YESIL);
++            Runtime.getRuntime().addShutdownHook(new Thread(() -> hemenGonder("🔴 Sunucu kapandı", "Sunucu durduruldu.", GRI), "LivaNs Discord Kapanis"));
++        }
++        if (jarguard) jarguardOzeti();
++    }
++
++    private static void jarguardOzeti() {
++        try {
++            final java.nio.file.Path f = java.nio.file.Path.of("livans", "jarguard-ozet.tsv");
++            if (!java.nio.file.Files.isRegularFile(f)) return;
++            final StringBuilder b = new StringBuilder();
++            int supheli = 0;
++            for (final String satir : java.nio.file.Files.readAllLines(f, java.nio.charset.StandardCharsets.UTF_8)) {
++                if (satir.isBlank() || satir.startsWith("#")) continue;
++                final String[] p = satir.split("\t", -1);
++                if (p.length < 5 || p[2].startsWith("RESMİ") || p[2].startsWith("TEMİZ")) continue;
++                supheli++;
++                if (b.length() < 1500) b.append("**").append(p[2]).append("** ").append(p[1]).append(" (`").append(p[0]).append("`)\n")
++                    .append(p[4].isBlank() ? "" : "> " + p[4] + "\n");
++            }
++            if (supheli > 0) gonder("🛡️ JarGuard: " + supheli + " şüpheli plugin", b.toString(), KIRMIZI);
++        } catch (Exception ignored) {
++            // ozet okunamadi
++        }
++    }
++
++    static String json(final String s) {
++        final StringBuilder b = new StringBuilder("\"");
++        for (int i = 0; i < s.length(); i++) {
++            final char ch = s.charAt(i);
++            switch (ch) {
++                case '"' -> b.append("\\\"");
++                case '\\' -> b.append("\\\\");
++                case '\n' -> b.append("\\n");
++                case '\r' -> { }
++                case '\t' -> b.append("\\t");
++                default -> {
++                    if (ch < 0x20) b.append(String.format("\\u%04x", (int) ch));
++                    else b.append(ch);
++                }
++            }
++        }
++        return b.append('"').toString();
++    }
++}
+diff --git a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+index f4df1693..697e18ae 100644
+--- a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
++++ b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+@@ -80,6 +80,7 @@ public final class Kesintisiz {
+                 Thread.sleep(1000);
+                 final String c = komut("GONDER");
+                 Log.info("Kesintisiz yeniden başlatma: bekleyen oyuncular geri çağrıldı (" + (c == null ? "bekleme sunucusu yok" : c) + ").");
++                if (Discord.restart && c != null) Discord.gonder("✅ Yeniden başlatma tamamlandı", "Bekleyen oyuncular sunucuya geri alındı (" + c.replace("TAMAM", "").trim() + " oyuncu).", Discord.YESIL);
+                 // gelenler icin biraz daha kabul et, sonra kapat
+                 transferKabulBitis = System.currentTimeMillis() + 60_000L;
+             } catch (InterruptedException ignored) {
+@@ -220,6 +221,7 @@ public final class Kesintisiz {
+                 }
+             });
+             Log.info("Kesintisiz yeniden başlatma: " + n + " oyuncu bekleme sunucusuna aktarıldı. Sunucu kapanıyor.");
++            if (Discord.restart) Discord.hemenGonder("🔄 Kesintisiz yeniden başlatma", n + " oyuncu bekleme alanına alındı, sunucu yeniden başlıyor.", Discord.GRI);
+             Thread.sleep(1500);
+             Files.writeString(HIZLI, "1", StandardCharsets.UTF_8);
+             anaThread(Kesintisiz::kapat);
+diff --git a/leaf-server/src/main/java/net/livanscore/Otopilot.java b/leaf-server/src/main/java/net/livanscore/Otopilot.java
+index af348ae6..f38391c1 100644
+--- a/leaf-server/src/main/java/net/livanscore/Otopilot.java
++++ b/leaf-server/src/main/java/net/livanscore/Otopilot.java
+@@ -86,6 +86,8 @@ public final class Otopilot {
+                 for (final World w : Bukkit.getWorlds()) ayarla(w, yeni);
+                 if (yeni == 0) ORIJINAL.clear();
+                 Log.info(String.format(Locale.ROOT, "Oto-pilot: seviye %d -> %d (%s). %s", eski, yeni, neden, aciklama(yeni)));
++                if (Discord.otopilot) Discord.gonder(yeni > eski ? "🛠️ Oto-pilot devrede" : "🛠️ Oto-pilot geri açtı",
++                    String.format(Locale.ROOT, "Seviye %d → %d (%s). %s", eski, yeni, neden, aciklama(yeni)), yeni > eski ? Discord.TURUNCU : Discord.YESIL);
+             } catch (Throwable t) {
+                 Log.warning("Oto-pilot: ayar uygulanamadı: " + t);
+             }
+diff --git a/leaf-server/src/main/java/net/livanscore/SavasModu.java b/leaf-server/src/main/java/net/livanscore/SavasModu.java
+index 32b862ef..1e2ab7f6 100644
+--- a/leaf-server/src/main/java/net/livanscore/SavasModu.java
++++ b/leaf-server/src/main/java/net/livanscore/SavasModu.java
+@@ -167,6 +167,8 @@ public final class SavasModu {
+                 .append(Component.text("[İzle]", NamedTextColor.GOLD).clickEvent(ClickEvent.runCommand(String.format(Locale.ROOT,
+                     "/minecraft:execute in %s run tp @s %.1f %.1f %.1f", s.dunya().getKey().asString(), s.x(), s.y() + 20, s.z()))));
+             for (final Player p : Bukkit.getOnlinePlayers()) if (p.hasPermission("livans.komut")) p.sendMessage(bildirim);
++            if (Discord.savas) Discord.gonder("⚔️ Büyük savaş başladı", String.format(Locale.ROOT, "%d oyuncu savaşıyor: %s %d, %d, %d",
++                s.oyuncu(), s.dunya().getName(), (int) s.x(), (int) s.y(), (int) s.z()), Discord.BORDO);
+         } else if (modAcik && simdi - sonBuyukSavas > 60_000L) {
+             modAcik = false;
+             Otopilot.savasIstegi(0, "savaş bitti");
+diff --git a/leaf-server/src/main/java/net/livanscore/Yedek.java b/leaf-server/src/main/java/net/livanscore/Yedek.java
+new file mode 100644
+index 00000000..73ee3898
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/Yedek.java
+@@ -0,0 +1,215 @@
++package net.livanscore;
++
++import net.kyori.adventure.text.Component;
++import net.kyori.adventure.text.format.NamedTextColor;
++import org.bukkit.Bukkit;
++import org.bukkit.World;
++import org.bukkit.command.CommandSender;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.file.FileVisitResult;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.SimpleFileVisitor;
++import java.nio.file.attribute.BasicFileAttributes;
++import java.time.LocalDateTime;
++import java.time.format.DateTimeFormatter;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.List;
++import java.util.Locale;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.zip.Deflater;
++import java.util.zip.ZipEntry;
++import java.util.zip.ZipOutputStream;
++
++/**
++ * LivaNsCore otomatik dunya yedegi. Belirli araliklarla (varsayilan 6 saat) tum dunyalari zip'ler:
++ * "save-off" + "save-all flush" (diske tam yazilir), dosyalar ayri thread'de sikistirilir (sunucu donmaz), "save-on".
++ * En yeni N yedek tutulur. Elle: /lvn yedek al.
++ */
++public final class Yedek {
++
++    private Yedek() {
++    }
++
++    public static volatile boolean enabled = true;
++    public static volatile double aralikSaat = 6.0;
++    public static volatile int sakla = 5;
++    public static volatile String klasor = "yedekler";
++
++    private static final AtomicBoolean SURUYOR = new AtomicBoolean(false);
++    private static final DateTimeFormatter AD = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm");
++    private static volatile long sonYedek = -1;
++    private static volatile String sonDurum = "henüz yedek alınmadı";
++
++    /** Izleyici thread'inden 10 sn'de bir. */
++    public static void zamanKontrol() {
++        if (!enabled || SURUYOR.get()) return;
++        final long simdi = System.currentTimeMillis();
++        if (sonYedek < 0) {
++            // acilista: en yeni yedegin zamanini al; hic yoksa ilk yedek acilistan 10 dk sonra
++            sonYedek = enYeni().map(f -> f.lastModified()).orElse(simdi - (long) (aralikSaat * 3_600_000L) + 600_000L);
++        }
++        if (simdi - sonYedek >= (long) (aralikSaat * 3_600_000L)) basla(null, "otomatik");
++    }
++
++    public static void komut(final CommandSender s, final String[] args) {
++        if (args.length > 1 && args[1].equalsIgnoreCase("al")) {
++            if (!basla(s, "elle")) s.sendMessage(Component.text("LivaNs: zaten bir yedek alınıyor.", NamedTextColor.RED));
++            return;
++        }
++        s.sendMessage(Component.text("━━━━━ LivaNs Yedekler ━━━━━", NamedTextColor.DARK_RED));
++        s.sendMessage(Component.text(" Otomatik: " + (enabled ? "açık, her " + fmt(aralikSaat) + " saatte bir, son " + sakla + " yedek tutulur" : "kapalı")
++            + " · klasör: " + klasor, NamedTextColor.GRAY));
++        s.sendMessage(Component.text(" Son durum: " + sonDurum, NamedTextColor.GRAY));
++        final List<File> liste = yedekler();
++        if (liste.isEmpty()) s.sendMessage(Component.text(" Henüz yedek yok.", NamedTextColor.GRAY));
++        for (final File f : liste) {
++            s.sendMessage(Component.text("  " + f.getName() + "  ", NamedTextColor.WHITE)
++                .append(Component.text(boyut(f.length()), NamedTextColor.GRAY)));
++        }
++        s.sendMessage(Component.text(" Şimdi yedek al: /lvn yedek al", NamedTextColor.GRAY));
++    }
++
++    /** Yedegi baslatir (ana thread'e gecer). Zaten suruyorsa false. */
++    public static boolean basla(final CommandSender s, final String sebep) {
++        if (!SURUYOR.compareAndSet(false, true)) return false;
++        sonYedek = System.currentTimeMillis();
++        net.minecraft.server.MinecraftServer.getServer().execute(() -> {
++            final long t0 = System.currentTimeMillis();
++            final List<Path> dunyalar = new ArrayList<>();
++            try {
++                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-off");
++                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-all flush");
++                for (final World w : Bukkit.getWorlds()) dunyalar.add(w.getWorldFolder().toPath());
++            } catch (Throwable e) {
++                saveOn();
++                bitir(s, "başarısız: " + e, false);
++                return;
++            }
++            if (s != null) s.sendMessage(Component.text("LivaNs: yedek alınıyor (" + dunyalar.size() + " dünya)...", NamedTextColor.GRAY));
++            final Thread t = new Thread(() -> sikistir(s, sebep, dunyalar, t0), "LivaNs Yedek");
++            t.setDaemon(false); // yarida kalmasin
++            t.setPriority(Thread.MIN_PRIORITY);
++            t.start();
++        });
++        return true;
++    }
++
++    private static void sikistir(final CommandSender s, final String sebep, final List<Path> dunyalar, final long t0) {
++        Path hedef = null;
++        try {
++            final Path dizin = Path.of(klasor);
++            Files.createDirectories(dizin);
++            final long gerekli = dunyalar.stream().mapToLong(Yedek::klasorBoyutu).sum();
++            if (dizin.toFile().getUsableSpace() < gerekli) {
++                throw new IOException("diskte yer yok (gereken ~" + boyut(gerekli) + ")");
++            }
++            hedef = dizin.resolve("yedek_" + LocalDateTime.now().format(AD) + ".zip");
++            final Path kok = Bukkit.getWorldContainer().toPath().toAbsolutePath().normalize();
++            try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(hedef))) {
++                zip.setLevel(Deflater.BEST_SPEED);
++                for (final Path d : dunyalar) ekle(zip, kok, d.toAbsolutePath().normalize());
++            }
++            final long sure = (System.currentTimeMillis() - t0) / 1000;
++            final long boy = Files.size(hedef);
++            eskileriSil();
++            net.minecraft.server.MinecraftServer.getServer().execute(Yedek::saveOn);
++            bitir(s, String.format(Locale.ROOT, "%s yedek alındı: %s, %s, %d sn", sebep, hedef.getFileName(), boyut(boy), sure), true);
++        } catch (Throwable e) {
++            net.minecraft.server.MinecraftServer.getServer().execute(Yedek::saveOn);
++            if (hedef != null) {
++                try {
++                    Files.deleteIfExists(hedef);
++                } catch (IOException ignored) {
++                    // yarim dosya
++                }
++            }
++            bitir(s, "yedek başarısız: " + e.getMessage(), false);
++        }
++    }
++
++    private static void ekle(final ZipOutputStream zip, final Path kok, final Path dunya) throws IOException {
++        Files.walkFileTree(dunya, new SimpleFileVisitor<>() {
++            @Override
++            public FileVisitResult visitFile(final Path f, final BasicFileAttributes a) throws IOException {
++                final String ad = f.getFileName().toString();
++                if (ad.equals("session.lock")) return FileVisitResult.CONTINUE;
++                final Path goreli = f.startsWith(kok) ? kok.relativize(f) : dunya.getParent().relativize(f);
++                zip.putNextEntry(new ZipEntry(goreli.toString().replace(File.separatorChar, '/')));
++                try {
++                    Files.copy(f, zip);
++                } catch (IOException e) {
++                    // kilitli ya da o an silinmis dosya: atla
++                }
++                zip.closeEntry();
++                return FileVisitResult.CONTINUE;
++            }
++
++            @Override
++            public FileVisitResult visitFileFailed(final Path f, final IOException e) {
++                return FileVisitResult.CONTINUE;
++            }
++        });
++    }
++
++    private static void saveOn() {
++        try {
++            Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "save-on");
++        } catch (Throwable ignored) {
++            // kapanis
++        }
++    }
++
++    private static void bitir(final CommandSender s, final String mesaj, final boolean basarili) {
++        sonDurum = mesaj;
++        SURUYOR.set(false);
++        if (basarili) Log.info("Yedek: " + mesaj);
++        else Log.warning("Yedek: " + mesaj);
++        if (Discord.yedek) Discord.gonder(basarili ? "💾 Yedek alındı" : "❌ Yedek alınamadı", mesaj, basarili ? Discord.YESIL : Discord.KIRMIZI);
++        if (s != null) {
++            net.minecraft.server.MinecraftServer.getServer().execute(() ->
++                s.sendMessage(Component.text("LivaNs: " + mesaj, basarili ? NamedTextColor.GREEN : NamedTextColor.RED)));
++        }
++    }
++
++    private static List<File> yedekler() {
++        final File[] f = new File(klasor).listFiles((d, n) -> n.startsWith("yedek_") && n.endsWith(".zip"));
++        final List<File> l = new ArrayList<>();
++        if (f != null) for (final File x : f) l.add(x);
++        l.sort(Comparator.comparingLong(File::lastModified).reversed());
++        return l;
++    }
++
++    private static java.util.Optional<File> enYeni() {
++        final List<File> l = yedekler();
++        return l.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(l.get(0));
++    }
++
++    private static void eskileriSil() {
++        final List<File> l = yedekler();
++        for (int i = Math.max(1, sakla); i < l.size(); i++) {
++            if (!l.get(i).delete()) Log.warning("Yedek: eski yedek silinemedi: " + l.get(i).getName());
++        }
++    }
++
++    private static long klasorBoyutu(final Path p) {
++        try (var s = Files.walk(p)) {
++            return s.filter(Files::isRegularFile).mapToLong(f -> f.toFile().length()).sum();
++        } catch (IOException e) {
++            return 0;
++        }
++    }
++
++    static String boyut(final long b) {
++        if (b >= 1L << 30) return String.format(Locale.ROOT, "%.2f GB", b / (double) (1L << 30));
++        if (b >= 1L << 20) return String.format(Locale.ROOT, "%.1f MB", b / (double) (1L << 20));
++        return (b / 1024) + " KB";
++    }
++
++    private static String fmt(final double d) {
++        return d == Math.rint(d) ? String.valueOf((long) d) : String.format(Locale.ROOT, "%.1f", d);
++    }
++}
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+index 72374656..aeec277a 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+@@ -47,7 +47,7 @@ public final class LivaNsCommand extends Command {
+     private static final TextColor BORDO = TextColor.color(0x8A1C24);
+     private static final TextColor GRI = TextColor.color(0xA8A8A8);
+     private static final TextColor BEYAZ = TextColor.color(0xEEEEEE);
+-    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "kalkan", "savas", "restart", "jarguard", "yardim");
++    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "kalkan", "savas", "restart", "yedek", "discord", "jarguard", "yardim");
+ 
+     public LivaNsCommand() {
+         super(COMMAND_LABEL);
+@@ -79,6 +79,8 @@ public final class LivaNsCommand extends Command {
+                 case "kalkan", "k" -> kalkan(sender, args.length > 1 ? args[1] : null);
+                 case "restart", "yenidenbaslat" -> net.livanscore.Kesintisiz.komut(sender, args);
+                 case "savas", "savaş", "s" -> savas(sender);
++                case "yedek", "y" -> net.livanscore.Yedek.komut(sender, args);
++                case "discord" -> discord(sender);
+                 case "oyuncu", "o" -> oyuncu(sender, args.length > 1 ? args[1] : null);
+                 case "jarguard", "jg" -> jarguard(sender);
+                 default -> yardim(sender);
+@@ -271,6 +273,21 @@ public final class LivaNsCommand extends Command {
+             (System.nanoTime() - t0) / 1e6), GRI));
+     }
+ 
++    // ---------------------------------------------------------------- discord
++
++    private static void discord(final CommandSender s) {
++        baslik(s, "Discord bildirimleri");
++        if (!net.livanscore.Discord.acik()) {
++            s.sendMessage(Component.text(" Kapalı. Açmak için:", GRI));
++            s.sendMessage(Component.text("  1) Discord'da kanal ayarları > Entegrasyonlar > Webhook oluştur > URL'yi kopyala", BEYAZ));
++            s.sendMessage(Component.text("  2) config/leaf-global.yml > misc > livans > discord > webhook-url: '<URL>'", BEYAZ));
++            s.sendMessage(Component.text("  3) /leaf reload, sonra /lvn discord", BEYAZ));
++            return;
++        }
++        net.livanscore.Discord.gonder("👋 Test mesajı", "LivaNsCore Discord bildirimleri çalışıyor. Gönderen: " + s.getName(), net.livanscore.Discord.YESIL);
++        s.sendMessage(Component.text(" Açık. Kanala test mesajı gönderildi; birkaç saniye içinde görünmeli.", NamedTextColor.GREEN));
++    }
++
+     // ---------------------------------------------------------------- savas
+ 
+     private static void savas(final CommandSender s) {
+@@ -440,6 +457,8 @@ public final class LivaNsCommand extends Command {
+         yardimSatir(s, "kalkan [ac|kapat]", "Bot saldırı kalkanı");
+         yardimSatir(s, "restart [sn|iptal]", "Oyuncuları atmadan yeniden başlat");
+         yardimSatir(s, "savas", "Süren PvP çatışmaları ve savaş modu");
++        yardimSatir(s, "yedek [al]", "Dünya yedekleri / şimdi yedek al");
++        yardimSatir(s, "discord", "Discord bildirimlerini test et / nasıl açılır");
+         yardimSatir(s, "pluginler", "Hangi plugin sunucuyu ne kadar yoruyor");
+         yardimSatir(s, "jarguard", "Plugin güvenlik taraması özeti");
+         s.sendMessage(Component.text(" Ayarları yenile: /leaf reload", GRI));
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+index 018b505b..24ea61eb 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+@@ -73,6 +73,32 @@ public class LivaNsAraclar extends ConfigModules {
+                 "LivaNsCore 无缝重启 (/livans restart)."));
+         net.livanscore.Kesintisiz.azamiBeklemeSn = Math.max(60, config.getInt(getBasePath() + ".kesintisiz-restart.azami-bekleme-sn", 300,
+             "Max seconds players wait before being disconnected. TR: Oyuncularin azami bekleme suresi (sn)."));
++        final String d = getBasePath() + ".discord";
++        net.livanscore.Discord.webhook = config.getString(d + ".webhook-url", "",
++            config.pickStringRegionBased(
++                """
++                    LivaNsCore Discord notifications: paste a Discord channel webhook URL (Channel settings > Integrations > Webhooks).
++                    No bot or plugin needed. Empty = off. TR: Discord kanal ayarlari > Entegrasyonlar > Webhook adresini buraya yapistirin.""",
++                "LivaNsCore Discord 通知 (webhook)."));
++        net.livanscore.Discord.sunucuAdi = config.getString(d + ".sunucu-adi", "Sunucu", "Name shown in messages. TR: Mesajlarda gorunecek sunucu adi.");
++        net.livanscore.Discord.acilis = config.getBoolean(d + ".olaylar.acilis-kapanis", true);
++        net.livanscore.Discord.lag = config.getBoolean(d + ".olaylar.lag-uyarisi", true);
++        net.livanscore.Discord.bot = config.getBoolean(d + ".olaylar.bot-saldirisi", true);
++        net.livanscore.Discord.savas = config.getBoolean(d + ".olaylar.buyuk-savas", true);
++        net.livanscore.Discord.otopilot = config.getBoolean(d + ".olaylar.oto-pilot", true);
++        net.livanscore.Discord.restart = config.getBoolean(d + ".olaylar.yeniden-baslatma", true);
++        net.livanscore.Discord.jarguard = config.getBoolean(d + ".olaylar.jarguard", true);
++        net.livanscore.Discord.yedek = config.getBoolean(d + ".olaylar.yedek", true);
++        final String y = getBasePath() + ".yedek";
++        net.livanscore.Yedek.enabled = config.getBoolean(y + ".enabled", true,
++            config.pickStringRegionBased(
++                """
++                    LivaNsCore automatic world backup (zip) without freezing the server: save-off, save-all flush, compress on a
++                    background thread, save-on. Keeps the newest N. Manual: /livans yedek al. TR: Otomatik dunya yedegi.""",
++                "LivaNsCore 自动备份."));
++        net.livanscore.Yedek.aralikSaat = Math.max(0.5, config.getDouble(y + ".aralik-saat", 6.0, "Hours between backups. TR: Kac saatte bir."));
++        net.livanscore.Yedek.sakla = Math.max(1, config.getInt(y + ".sakla", 5, "How many backups to keep. TR: Kac yedek saklanir."));
++        net.livanscore.Yedek.klasor = config.getString(y + ".klasor", "yedekler", "Backup folder. TR: Yedek klasoru.");
+         net.livanscore.Kesintisiz.acilistaKontrol();
+         net.livanscore.SavasModu.enabled = config.getBoolean(getBasePath() + ".savas-modu.enabled", true,
+             config.pickStringRegionBased(
+@@ -104,7 +130,10 @@ public class LivaNsAraclar extends ConfigModules {
+             try {
+                 if (org.bukkit.Bukkit.getServer() == null) return;
+                 final net.minecraft.server.MinecraftServer ms = net.minecraft.server.MinecraftServer.getServer();
+-                if (ms == null || !ms.isRunning() || ms.getTickCount() < 1200) return; // acilistan ilk ~1 dk sayma
++                if (ms == null || !ms.isRunning()) return;
++                net.livanscore.Discord.acilisKontrol(ms.getTickCount());
++                net.livanscore.Yedek.zamanKontrol();
++                if (ms.getTickCount() < 1200) return; // acilistan ilk ~1 dk sayma
+                 final double ort = org.bukkit.Bukkit.getAverageTickTime();
+                 net.livanscore.Otopilot.olc(ort);
+                 if (!lagUyarisi) return;
+@@ -117,9 +146,11 @@ public class LivaNsAraclar extends ConfigModules {
+                 if (durum[0] >= 2 && simdi - durum[1] > 300_000L) { // 20 sn suren yavaslik, en fazla 5 dk'da bir
+                     durum[1] = simdi;
+                     final double tps = Math.min(20.0, org.bukkit.Bukkit.getTPS()[0]);
+-                    net.livanscore.Log.warning(String.format(Locale.ROOT,
++                    final String livansMesaj = (String.format(Locale.ROOT,
+                         "Sunucu yavaşladı: tick süresi %.1f ms (eşik %.0f ms), TPS %.1f, %d oyuncu. Sebebini görmek için: /livans lag",
+                         ort, lagUyarisiMspt, tps, org.bukkit.Bukkit.getOnlinePlayers().size()));
++                    net.livanscore.Log.warning(livansMesaj);
++                    if (net.livanscore.Discord.lag) net.livanscore.Discord.gonder("⚠️ Sunucu yavaşladı", livansMesaj, net.livanscore.Discord.TURUNCU);
+                 }
+             } catch (Throwable ignored) {
+                 // izleyici asla sunucuyu etkilememeli
+-- 
+2.43.0
+

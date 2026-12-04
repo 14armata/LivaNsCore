@@ -1,0 +1,73 @@
+# LivaNsCore Turkce log sozlugu: <orijinal>\t<turkce>  (\n ve \t kacislidir)
+# Yer tutucular ({} ve %s) ayni sayida ve sirada kalmalidir. Esleme birebir (tam metin) yapilir.
+# \u0001: Java'nin "metin" + degisken birlestirme sablonundaki degisken yeri (or. "Enabling " + ad -> Enabling \u0001)
+Starting minecraft server version {}	Minecraft sunucusu başlatılıyor, sürüm {}
+Loading properties	Sunucu ayarları yükleniyor (server.properties)
+Default game type: {}	Varsayılan oyun modu: {}
+Starting Minecraft server on {}:{}	Sunucu {}:{} adresinde açılıyor
+Preparing level "{}"	"{}" dünyası hazırlanıyor
+Done preparing level "{}" ({})	"{}" dünyası hazır ({})
+Done ({})! For help, type "help"	Sunucu hazır ({})! Komutlar için "help" yazın
+Time elapsed: {} ms	Geçen süre: {} ms
+Loading {} chunks for player spawn...	Doğma noktası için {} chunk yükleniyor...
+Running delayed init tasks	Gecikmeli başlangıç görevleri çalıştırılıyor
+Loaded {} recipes	{} tarif yüklendi
+Loaded {} advancements	{} başarım yüklendi
+Initializing plugins...	Plugin'ler hazırlanıyor...
+Initialized {} plugin{}	{} plugin hazırlandı
+Paper plugins ({}):\n - {}	Paper plugin'leri ({}):\n - {}
+Loading server plugin %s	Plugin yükleniyor: %s
+Enabling 	Etkinleştiriliyor: 
+Enabling \u0001	Etkinleştiriliyor: \u0001
+Disabling %s	Devre dışı bırakılıyor: %s
+Could not load plugin '%s' in folder '%s'	'%s' plugin'i '%s' klasöründen yüklenemedi
+Stopping server	Sunucu durduruluyor
+Stopping the server	Sunucu durduruluyor
+Saving players	Oyuncular kaydediliyor
+Saving worlds	Dünyalar kaydediliyor
+Saving all players...	Tüm oyuncular kaydediliyor...
+Saving all worlds...	Tüm dünyalar kaydediliyor...
+Saving chunks for level '{}'/{}	'{}'/{} dünyasının chunk'ları kaydediliyor
+Saving usercache.json	usercache.json kaydediliyor
+ThreadedAnvilChunkStorage ({}): All chunks are saved	Chunk deposu ({}): tüm chunk'lar kaydedildi
+ThreadedChunkStorage ({}): All chunks are saved	Chunk deposu ({}): tüm chunk'lar kaydedildi
+ThreadedAnvilChunkStorage: All dimensions are saved	Chunk deposu: tüm boyutlar kaydedildi
+ThreadedChunkStorage: All dimensions are saved	Chunk deposu: tüm boyutlar kaydedildi
+Waiting for all RegionFile I/O tasks to complete...	Bölge dosyası işlemlerinin bitmesi bekleniyor...
+Waiting for entity tracker executor to shutdown...	Varlık takip iş parçacıklarının kapanması bekleniyor...
+Waiting for mob pathfinding executor to shutdown...	Mob yol bulma iş parçacıklarının kapanması bekleniyor...
+Waiting for mob spawning thread to shutdown...	Mob doğurma iş parçacığının kapanması bekleniyor...
+Waiting for player I/O executor to shutdown...	Oyuncu verisi iş parçacıklarının kapanması bekleniyor...
+Exception stopping the server	Sunucu durdurulurken hata oluştu
+Can't keep up! Is the server overloaded? Running {}ms or {} ticks behind	Sunucu yetişemiyor! Aşırı yük olabilir: {} ms ({} tick) geride
+Server empty for {} seconds, pausing	Sunucu {} saniyedir boş, duraklatılıyor
+{} lost connection: {}	{} bağlantıyı kesti: {}
+{} ({}) lost connection: {}	{} ({}) bağlantıyı kesti: {}
+{} ({}) lost connection: {}, while in configuration phase {}	{} ({}) bağlantıyı kesti: {} (yapılandırma aşaması: {})
+{}[{}] logged in with entity id {} at ([{}]{}, {}, {})	{}[{}] giriş yaptı (varlık no {}, konum [{}]{}, {}, {})
+{}[{}] logged in with entity id {} at ({}, {}, {})	{}[{}] giriş yaptı (varlık no {}, konum {}, {}, {})
+{} issued server command: {}	{} komut kullandı: {}
+UUID of player {} is {}	{} oyuncusunun UUID'si: {}
+{} was kicked due to keepalive timeout!	{} bağlantı zaman aşımı nedeniyle atıldı!
+{} moved too quickly! {},{},{}	{} çok hızlı hareket etti! {},{},{}
+{} (vehicle of {}) moved too quickly! {},{},{}	{} ({} bindiği araç) çok hızlı hareket etti! {},{},{}
+{} moved wrongly!	{} hatalı hareket etti!
+{} kicked for packet spamming: {}	{} paket spam'i nedeniyle atıldı: {}
+{} was kicked for floating too long!	{} çok uzun süre havada kaldığı için atıldı!
+{} was kicked for floating a vehicle too long!	{} aracıyla çok uzun süre havada kaldığı için atıldı!
+Failed to save player data for {}	{} oyuncusunun verisi kaydedilemedi
+You need to agree to the EULA in order to run the server. Go to eula.txt for more info.	Sunucuyu çalıştırmak için EULA'yı kabul etmelisiniz. Ayrıntılar için eula.txt dosyasına bakın.
+Velocity is enabled, but no secret key was specified. A secret key is required. Disabling velocity...	Velocity açık ama gizli anahtar belirtilmemiş. Gizli anahtar zorunlu, Velocity kapatılıyor...
+Using {} threads for Async Pathfinding	Asenkron yol bulma için {} iş parçacığı kullanılıyor
+Using {} threads for Async Entity Tracker	Asenkron varlık takibi için {} iş parçacığı kullanılıyor
+Using {} threads for Parallel World Ticking	Paralel dünya işleme için {} iş parçacığı kullanılıyor
+Loading config...	Ayarlar yükleniyor...
+Failed to save config file!	Ayar dosyası kaydedilemedi!
+Failed to reload config!	Ayarlar yeniden yüklenemedi!
+Successfully loaded config in {}ms.	Ayarlar {} ms'de yüklendi.
+Failed to load config modules!	Ayar modülleri yüklenemedi!
+Failed to purge old configs.	Eski ayar dosyaları temizlenemedi.
+Found legacy Leaf config files, move to backup directory: {}	Eski Leaf ayar dosyaları bulundu, yedek klasörüne taşınıyor: {}
+You have following experimental module(s) enabled: {}, please proceed with caution!	Şu deneysel modüller açık: {}. Dikkatli kullanın!
+The following enabled module(s) has been deprecated: {}, please proceed with caution!	Şu açık modüller artık önerilmiyor: {}. Dikkatli kullanın!
+{} is not a valid number, skipped! Please check your configuration.	{} geçerli bir sayı değil, atlandı! Ayarlarınızı kontrol edin.

@@ -1,0 +1,396 @@
+From b964b8cf028e96c2ffde93645bc6e28f7b550be7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 08:16:13 +0300
+Subject: [PATCH] LivaNsCore: savas modu (/livans savas,
+ misc.livans.savas-modu)
+
+En az N oyuncu birbirine 48 blok yakin savasirsa oto-pilot en az seviye 2'ye cekilir (tick butcesi
+savasa kalir), yoneticilere tiklanabilir bildirim gider; savas bitince 60 sn sonra geri acilir.
+---
+ .../main/java/net/livanscore/Kesintisiz.java  |   8 +
+ .../main/java/net/livanscore/Otopilot.java    |  36 +++-
+ .../main/java/net/livanscore/SavasModu.java   | 183 ++++++++++++++++++
+ .../dreeam/leaf/command/LivaNsCommand.java    |  26 ++-
+ .../config/modules/misc/LivaNsAraclar.java    |  10 +
+ 5 files changed, 252 insertions(+), 11 deletions(-)
+ create mode 100644 leaf-server/src/main/java/net/livanscore/SavasModu.java
+
+diff --git a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+index 10790a81..71deb1d1 100644
+--- a/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
++++ b/leaf-server/src/main/java/net/livanscore/Kesintisiz.java
+@@ -51,6 +51,14 @@ public final class Kesintisiz {
+         return enabled && System.currentTimeMillis() < transferKabulBitis;
+     }
+ 
++    /**
++     * Sunucu portu baglanirken: bekleme sunucusu calisiyorsa (bekleyen oyuncularin baglantilari portu kullaniyor)
++     * SO_REUSEADDR gerekir, yoksa Linux'ta bind "adres kullanimda" hatasi verir. Sadece bu durumda acilir.
++     */
++    public static boolean portPaylas() {
++        return enabled && Files.exists(KONTROL);
++    }
++
+     // ------------------------------------------------------------------ acilis: oyunculari geri al
+ 
+     /** Ayarlar yuklenince cagrilir (acilista). Bekleme sunucusu varsa sunucu hazir olunca oyunculari geri ister. */
+diff --git a/leaf-server/src/main/java/net/livanscore/Otopilot.java b/leaf-server/src/main/java/net/livanscore/Otopilot.java
+index 06569dc6..b06245be 100644
+--- a/leaf-server/src/main/java/net/livanscore/Otopilot.java
++++ b/leaf-server/src/main/java/net/livanscore/Otopilot.java
+@@ -26,21 +26,34 @@ public final class Otopilot {
+     private static final Logger LOG = Logger.getLogger("LivaNs");
+     private static final int MAKS = 3;
+ 
+-    private static volatile int seviye = 0;
++    private static volatile int seviye = 0;        // yuke gore
++    private static volatile int savasSeviye = 0;   // Savas modu istegi (en az bu seviye)
++    private static volatile int uygulanan = 0;     // dunyalara uygulanmis olan
+     private static int yuksek = 0, dusuk = 0; // sadece izleyici thread'i yazar
+ 
+     private record Orijinal(int sim, int gorus, Map<SpawnCategory, Integer> limit) {}
+ 
+     private static final Map<String, Orijinal> ORIJINAL = new HashMap<>(); // sadece ana thread
+ 
++    /** Etkin seviye (yuk ve savas modunun buyugu). */
+     public static int seviye() {
+-        return seviye;
++        return uygulanan;
++    }
++
++    /** Savas modu: buyuk savas surerken en az bu seviye uygulanir (0 = istek yok). */
++    public static synchronized void savasIstegi(final int s, final String neden) {
++        if (savasSeviye == s) return;
++        savasSeviye = s;
++        guncelle(neden);
+     }
+ 
+     /** Izleyici thread'inden 10 sn'de bir cagrilir: ort = ortalama tick suresi (ms). */
+     public static void olc(final double ort) {
+         if (!enabled) {
+-            if (seviye != 0) uygula(0, ort);
++            if (seviye != 0) {
++                seviye = 0;
++                guncelle("oto-pilot kapatıldı");
++            }
+             yuksek = dusuk = 0;
+             return;
+         }
+@@ -49,29 +62,32 @@ public final class Otopilot {
+             dusuk = 0;
+             if (yuksek >= 3 && seviye < MAKS) { // 30 sn suren yuk
+                 yuksek = 0;
+-                uygula(seviye + 1, ort);
++                seviye++;
++                guncelle(String.format(Locale.ROOT, "tick süresi %.1f ms", ort));
+             }
+         } else if (ort < esikMspt * 0.7) {
+             dusuk++;
+             yuksek = 0;
+             if (dusuk >= 6 && seviye > 0) { // 60 sn sakin
+                 dusuk = 0;
+-                uygula(seviye - 1, ort);
++                seviye--;
++                guncelle(String.format(Locale.ROOT, "tick süresi %.1f ms", ort));
+             }
+         } else {
+             yuksek = dusuk = 0;
+         }
+     }
+ 
+-    private static void uygula(final int yeni, final double ort) {
+-        final int eski = seviye;
+-        seviye = yeni;
++    private static synchronized void guncelle(final String neden) {
++        final int yeni = Math.max(enabled ? seviye : 0, savasSeviye);
++        final int eski = uygulanan;
++        if (yeni == eski) return;
++        uygulanan = yeni;
+         net.minecraft.server.MinecraftServer.getServer().execute(() -> {
+             try {
+                 for (final World w : Bukkit.getWorlds()) ayarla(w, yeni);
+                 if (yeni == 0) ORIJINAL.clear();
+-                LOG.info(String.format(Locale.ROOT, "Oto-pilot: seviye %d -> %d (tick süresi %.1f ms). %s",
+-                    eski, yeni, ort, aciklama(yeni)));
++                LOG.info(String.format(Locale.ROOT, "Oto-pilot: seviye %d -> %d (%s). %s", eski, yeni, neden, aciklama(yeni)));
+             } catch (Throwable t) {
+                 LOG.warning("Oto-pilot: ayar uygulanamadı: " + t);
+             }
+diff --git a/leaf-server/src/main/java/net/livanscore/SavasModu.java b/leaf-server/src/main/java/net/livanscore/SavasModu.java
+new file mode 100644
+index 00000000..1055204e
+--- /dev/null
++++ b/leaf-server/src/main/java/net/livanscore/SavasModu.java
+@@ -0,0 +1,183 @@
++package net.livanscore;
++
++import net.kyori.adventure.text.Component;
++import net.kyori.adventure.text.event.ClickEvent;
++import net.kyori.adventure.text.format.NamedTextColor;
++import org.bukkit.Bukkit;
++import org.bukkit.Location;
++import org.bukkit.World;
++import org.bukkit.entity.Entity;
++import org.bukkit.entity.Player;
++import org.bukkit.entity.Projectile;
++import org.bukkit.event.entity.EntityDamageByEntityEvent;
++import org.bukkit.event.entity.EntityDamageEvent;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.UUID;
++import java.util.concurrent.Executors;
++import java.util.concurrent.ScheduledExecutorService;
++import java.util.concurrent.TimeUnit;
++import java.util.logging.Logger;
++
++/**
++ * LivaNsCore savas modu. Oyuncular birbirine vurdukca (Towny'nin iptal ettigi vuruslar sayilmaz) savasanlar izlenir.
++ * Plugin olmadan dinleyici kaydedilemedigi icin her saniye oyuncularin son hasar olayina bakilir (cok ucuz).
++ * Birbirine 48 blok yakin en az N oyuncu son 15 sn icinde savastiysa bu "buyuk savas"tir: motor, oto-pilot'u en az
++ * seviye 2'ye ceker (simulasyon mesafesi biraz kisilir, dogal mob uremesi yariya iner) ki tick butcesi savasa kalsin.
++ * Savas bittikten 60 sn sonra geri acilir. Yoneticilere tiklanabilir bildirim gider; /lvn savas aktif savaslari listeler.
++ */
++public final class SavasModu {
++
++    private SavasModu() {
++    }
++
++    public static volatile boolean enabled = true;
++    public static volatile int minOyuncu = 6;
++
++    private static final Logger LOG = Logger.getLogger("LivaNs");
++    private static final long SAVAS_PENCERE_MS = 15_000L;
++    private static final double YAKIN = 48.0;
++
++    private record Kayit(long zaman, World dunya, double x, double y, double z) {}
++
++    public record Savas(World dunya, double x, double y, double z, int oyuncu) {}
++
++    private static final Map<UUID, Kayit> SAVASANLAR = new HashMap<>(); // sadece ana thread
++    private static volatile List<Savas> aktif = List.of();
++    private static long sonBuyukSavas = 0;
++    private static boolean modAcik = false;
++    private static boolean kayitli = false;
++
++    public static List<Savas> aktifSavaslar() {
++        return aktif;
++    }
++
++    public static boolean modAcik() {
++        return modAcik;
++    }
++
++    /** Ayarlar yuklenince (bir kez) dinleyiciyi ve 5 sn'lik degerlendirmeyi baslatir. */
++    public static synchronized void baslat() {
++        if (kayitli) return;
++        kayitli = true;
++        final ScheduledExecutorService ex = Executors.newSingleThreadScheduledExecutor(r -> {
++            final Thread t = new Thread(r, "LivaNs Savas Modu");
++            t.setDaemon(true);
++            return t;
++        });
++        ex.scheduleAtFixedRate(() -> {
++            try {
++                if (Bukkit.getServer() == null || Bukkit.getCurrentTick() < 20) return; // sunucu hazir degil
++                final net.minecraft.server.MinecraftServer ms = net.minecraft.server.MinecraftServer.getServer();
++                if (ms == null || !ms.isRunning()) return;
++                final boolean degerlendirme = ++sayac % 5 == 0;
++                ms.execute(() -> {
++                    tara();
++                    if (degerlendirme) degerlendir();
++                });
++            } catch (Throwable ignored) {
++                // savas modu sunucuyu asla etkilememeli
++            }
++        }, 5, 1, TimeUnit.SECONDS);
++    }
++
++    private static int sayac = 0; // sadece zamanlayici thread'i
++    private static final Map<UUID, EntityDamageEvent> SON_HASAR = new HashMap<>(); // sadece ana thread
++
++    /** Ana thread'de, saniyede bir: yeni oyuncu-oyuncu hasarlarini bul. */
++    private static void tara() {
++        if (!enabled) return;
++        final long simdi = System.currentTimeMillis();
++        for (final Player kurban : Bukkit.getOnlinePlayers()) {
++            final EntityDamageEvent c = kurban.getLastDamageCause();
++            if (c == null || SON_HASAR.get(kurban.getUniqueId()) == c) continue;
++            SON_HASAR.put(kurban.getUniqueId(), c);
++            if (!(c instanceof EntityDamageByEntityEvent e)) continue;
++            Entity vuran = e.getDamager();
++            if (vuran instanceof Projectile p && p.getShooter() instanceof Player atan) vuran = atan;
++            if (!(vuran instanceof Player saldiran) || saldiran == kurban) continue;
++            kaydet(saldiran, simdi);
++            kaydet(kurban, simdi);
++        }
++        if (SON_HASAR.size() > Bukkit.getOnlinePlayers().size() * 2 + 64) {
++            SON_HASAR.keySet().removeIf(id -> Bukkit.getPlayer(id) == null);
++        }
++    }
++
++    private static void kaydet(final Player p, final long zaman) {
++        final Location l = p.getLocation();
++        SAVASANLAR.put(p.getUniqueId(), new Kayit(zaman, l.getWorld(), l.getX(), l.getY(), l.getZ()));
++    }
++
++    /** Ana thread'de, 5 sn'de bir. */
++    private static void degerlendir() {
++        final long simdi = System.currentTimeMillis();
++        SAVASANLAR.values().removeIf(k -> simdi - k.zaman() > SAVAS_PENCERE_MS);
++        // basit kumeleme: her kayit, merkezine 48 bloktan yakin ilk kumeye katilir
++        final List<double[]> merkez = new ArrayList<>();
++        final List<World> dunya = new ArrayList<>();
++        final List<Integer> sayi = new ArrayList<>();
++        for (final Kayit k : SAVASANLAR.values()) {
++            int bulunan = -1;
++            for (int i = 0; i < merkez.size(); i++) {
++                final double[] m = merkez.get(i);
++                if (dunya.get(i) == k.dunya() && Math.abs(m[0] - k.x()) <= YAKIN && Math.abs(m[2] - k.z()) <= YAKIN) {
++                    bulunan = i;
++                    break;
++                }
++            }
++            if (bulunan < 0) {
++                merkez.add(new double[] {k.x(), k.y(), k.z()});
++                dunya.add(k.dunya());
++                sayi.add(1);
++            } else {
++                final int n = sayi.get(bulunan);
++                final double[] m = merkez.get(bulunan);
++                m[0] = (m[0] * n + k.x()) / (n + 1);
++                m[1] = (m[1] * n + k.y()) / (n + 1);
++                m[2] = (m[2] * n + k.z()) / (n + 1);
++                sayi.set(bulunan, n + 1);
++            }
++        }
++        final List<Savas> liste = new ArrayList<>();
++        Savas enBuyuk = null;
++        for (int i = 0; i < merkez.size(); i++) {
++            if (sayi.get(i) < 2) continue;
++            final double[] m = merkez.get(i);
++            final Savas s = new Savas(dunya.get(i), m[0], m[1], m[2], sayi.get(i));
++            liste.add(s);
++            if (enBuyuk == null || s.oyuncu() > enBuyuk.oyuncu()) enBuyuk = s;
++        }
++        liste.sort((a, b) -> Integer.compare(b.oyuncu(), a.oyuncu()));
++        aktif = List.copyOf(liste);
++
++        final boolean buyuk = enabled && enBuyuk != null && enBuyuk.oyuncu() >= minOyuncu;
++        if (buyuk) sonBuyukSavas = simdi;
++        if (buyuk && !modAcik) {
++            modAcik = true;
++            final Savas s = enBuyuk;
++            Otopilot.savasIstegi(2, "savaş modu");
++            LOG.info(String.format(Locale.ROOT, "Savaş modu AÇIK: %d oyuncu savaşıyor (%s %d, %d, %d). Tick bütçesi savaşa ayrıldı.",
++                s.oyuncu(), s.dunya().getName(), (int) s.x(), (int) s.y(), (int) s.z()));
++            final Component bildirim = Component.text("[LivaNs] ", NamedTextColor.DARK_RED)
++                .append(Component.text("Büyük savaş: " + s.oyuncu() + " oyuncu, " + s.dunya().getName() + " "
++                    + (int) s.x() + ", " + (int) s.z() + " ", NamedTextColor.RED))
++                .append(Component.text("[İzle]", NamedTextColor.GOLD).clickEvent(ClickEvent.runCommand(String.format(Locale.ROOT,
++                    "/minecraft:execute in %s run tp @s %.1f %.1f %.1f", s.dunya().getKey().asString(), s.x(), s.y() + 20, s.z()))));
++            for (final Player p : Bukkit.getOnlinePlayers()) if (p.hasPermission("livans.komut")) p.sendMessage(bildirim);
++        } else if (modAcik && simdi - sonBuyukSavas > 60_000L) {
++            modAcik = false;
++            Otopilot.savasIstegi(0, "savaş bitti");
++            LOG.info("Savaş modu kapandı: 60 sn'dir büyük savaş yok, ayarlar geri açıldı.");
++        }
++    }
++
++    public static String ozet() {
++        return modAcik ? "AÇIK" : "kapalı";
++    }
++
++}
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+index ed95c25c..72374656 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/command/LivaNsCommand.java
+@@ -47,7 +47,7 @@ public final class LivaNsCommand extends Command {
+     private static final TextColor BORDO = TextColor.color(0x8A1C24);
+     private static final TextColor GRI = TextColor.color(0xA8A8A8);
+     private static final TextColor BEYAZ = TextColor.color(0xEEEEEE);
+-    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "kalkan", "restart", "jarguard", "yardim");
++    private static final List<String> ALT = List.of("durum", "lag", "harita", "oyuncu", "otopilot", "pluginler", "kalkan", "savas", "restart", "jarguard", "yardim");
+ 
+     public LivaNsCommand() {
+         super(COMMAND_LABEL);
+@@ -78,6 +78,7 @@ public final class LivaNsCommand extends Command {
+                 case "pluginler", "p" -> pluginler(sender);
+                 case "kalkan", "k" -> kalkan(sender, args.length > 1 ? args[1] : null);
+                 case "restart", "yenidenbaslat" -> net.livanscore.Kesintisiz.komut(sender, args);
++                case "savas", "savaş", "s" -> savas(sender);
+                 case "oyuncu", "o" -> oyuncu(sender, args.length > 1 ? args[1] : null);
+                 case "jarguard", "jg" -> jarguard(sender);
+                 default -> yardim(sender);
+@@ -180,6 +181,7 @@ public final class LivaNsCommand extends Command {
+         s.sendMessage(satir("Oto-pilot", net.livanscore.Otopilot.enabled
+             ? "seviye " + net.livanscore.Otopilot.seviye() + " - " + net.livanscore.Otopilot.aciklama(net.livanscore.Otopilot.seviye())
+             : "kapalı"));
++        s.sendMessage(satir("Savaş modu", net.livanscore.SavasModu.ozet()));
+         for (final World w : Bukkit.getWorlds()) {
+             s.sendMessage(Component.text("  ➤ ", BORDO).append(Component.text(w.getName(), KIRMIZI))
+                 .append(Component.text("  chunk: " + w.getLoadedChunks().length
+@@ -269,6 +271,27 @@ public final class LivaNsCommand extends Command {
+             (System.nanoTime() - t0) / 1e6), GRI));
+     }
+ 
++    // ---------------------------------------------------------------- savas
++
++    private static void savas(final CommandSender s) {
++        baslik(s, "Savaş modu");
++        s.sendMessage(satir("Durum", net.livanscore.SavasModu.enabled
++            ? "açık (en az " + net.livanscore.SavasModu.minOyuncu + " oyuncu birbirine vurunca devreye girer)"
++            : "kapalı (leaf-global.yml: misc.livans.savas-modu)"));
++        s.sendMessage(satir("Savaş modu", Component.text(net.livanscore.SavasModu.modAcik() ? "AÇIK - tick bütçesi savaşa ayrıldı" : "kapalı",
++            net.livanscore.SavasModu.modAcik() ? NamedTextColor.RED : NamedTextColor.GREEN)));
++        final List<net.livanscore.SavasModu.Savas> liste = net.livanscore.SavasModu.aktifSavaslar();
++        if (liste.isEmpty()) {
++            s.sendMessage(Component.text(" Şu an süren bir PvP çatışması yok.", GRI));
++            return;
++        }
++        s.sendMessage(Component.text(" Süren çatışmalar (son 15 sn):", BEYAZ));
++        for (final net.livanscore.SavasModu.Savas sv : liste) {
++            s.sendMessage(Component.text("  " + sv.oyuncu() + " oyuncu  ", NamedTextColor.GOLD)
++                .append(konum(s, sv.dunya(), sv.x(), sv.y() + 20, sv.z())));
++        }
++    }
++
+     // ---------------------------------------------------------------- kalkan
+ 
+     private static void kalkan(final CommandSender s, final @Nullable String islem) {
+@@ -416,6 +439,7 @@ public final class LivaNsCommand extends Command {
+         yardimSatir(s, "otopilot", "Otomatik yük ayarının durumu");
+         yardimSatir(s, "kalkan [ac|kapat]", "Bot saldırı kalkanı");
+         yardimSatir(s, "restart [sn|iptal]", "Oyuncuları atmadan yeniden başlat");
++        yardimSatir(s, "savas", "Süren PvP çatışmaları ve savaş modu");
+         yardimSatir(s, "pluginler", "Hangi plugin sunucuyu ne kadar yoruyor");
+         yardimSatir(s, "jarguard", "Plugin güvenlik taraması özeti");
+         s.sendMessage(Component.text(" Ayarları yenile: /leaf reload", GRI));
+diff --git a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+index cd18ed07..8de896fd 100644
+--- a/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
++++ b/leaf-server/src/main/java/org/dreeam/leaf/config/modules/misc/LivaNsAraclar.java
+@@ -75,6 +75,16 @@ public class LivaNsAraclar extends ConfigModules {
+         net.livanscore.Kesintisiz.azamiBeklemeSn = Math.max(60, config.getInt(getBasePath() + ".kesintisiz-restart.azami-bekleme-sn", 300,
+             "Max seconds players wait before being disconnected. TR: Oyuncularin azami bekleme suresi (sn)."));
+         net.livanscore.Kesintisiz.acilistaKontrol();
++        net.livanscore.SavasModu.enabled = config.getBoolean(getBasePath() + ".savas-modu.enabled", true,
++            config.pickStringRegionBased(
++                """
++                    LivaNsCore war mode: when at least N players fight each other within 48 blocks, simulation distance and
++                    natural mob spawning are lowered temporarily so the tick budget goes to the fight. Restored 60s after it ends.
++                    TR: Buyuk PvP savasinda tick butcesi savasa ayrilir; savas bitince geri acilir.""",
++                "LivaNsCore 战斗模式."));
++        net.livanscore.SavasModu.minOyuncu = Math.max(2, config.getInt(getBasePath() + ".savas-modu.min-oyuncu", 6,
++            "Players fighting together that start war mode. TR: Savas modunu baslatan oyuncu sayisi."));
++        net.livanscore.SavasModu.baslat();
+         baslat();
+     }
+ 
+-- 
+2.43.0
+

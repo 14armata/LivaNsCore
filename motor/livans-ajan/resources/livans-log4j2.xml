@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  LivaNsCore konsol/log ayari. Paper'in log4j2.xml dosyasindan turetildi:
+  Turkce seviye adlari ve renkli konsol. Dosya loglari (logs/latest.log) renk kodlarindan temizlenir.
+  Bu dosyayi degistirirseniz LivaNs her acilista uzerine YAZMAZ (livans/livans.conf: log-ayari koru).
+-->
+<Configuration status="WARN" shutdownHook="disable">
+    <Properties>
+        <Property name="seviye">%level{WARN=UYARI, ERROR=HATA, INFO=BİLGİ, FATAL=KRİTİK, DEBUG=AYIKLA, TRACE=İZ}</Property>
+    </Properties>
+    <Appenders>
+        <Queue name="ServerGuiConsole">
+            <PatternLayout pattern="[%d{HH:mm:ss} ${seviye}]: %msg{nolookups}%n" />
+        </Queue>
+        <TerminalConsole name="TerminalConsole">
+            <PatternLayout>
+                <LoggerNamePatternSelector defaultPattern="@@RENK_ZAMAN@@ @@RENK_SEVIYE@@ @@AYRAC@@ @@RENK_KAYNAK@@ @@RENK_MESAJ@@%n%xEx{full}">
+                    <PatternMatch key=",net.minecraft.,Minecraft,com.mojang.,com.sk89q.,ru.tehkode.,Minecraft.AWE"
+                                  pattern="@@RENK_ZAMAN@@ @@RENK_SEVIYE@@ @@AYRAC@@ @@RENK_MESAJ@@%n%xEx{full}" />
+                </LoggerNamePatternSelector>
+            </PatternLayout>
+        </TerminalConsole>
+        <RollingRandomAccessFile name="File" fileName="logs/latest.log" filePattern="logs/%d{yyyy-MM-dd}-%i.log.gz">
+            <PatternLayout>
+                <LoggerNamePatternSelector defaultPattern="[%d{HH:mm:ss}] [%t/${seviye}]: [%logger] %stripAnsi{%msg}%n%xEx{full}">
+                    <PatternMatch key=",net.minecraft.,Minecraft,com.mojang.,com.sk89q.,ru.tehkode.,Minecraft.AWE"
+                                  pattern="[%d{HH:mm:ss}] [%t/${seviye}]: %stripAnsi{%msg}%n%xEx{full}" />
+                </LoggerNamePatternSelector>
+            </PatternLayout>
+            <Policies>
+                <TimeBasedTriggeringPolicy />
+                <OnStartupTriggeringPolicy />
+            </Policies>
+            <DefaultRolloverStrategy max="1000"/>
+        </RollingRandomAccessFile>
+        <Async name="Async">
+            <AppenderRef ref="File"/>
+            <AppenderRef ref="TerminalConsole" level="info"/>
+            <AppenderRef ref="ServerGuiConsole" level="info"/>
+        </Async>
+    </Appenders>
+    <Loggers>
+        <Root level="info">
+            <filters>
+                <MarkerFilter marker="NETWORK_PACKETS" onMatch="DENY" onMismatch="NEUTRAL" />
+            </filters>
+            <AppenderRef ref="Async"/>
+        </Root>
+    </Loggers>
+</Configuration>
